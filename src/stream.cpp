@@ -77,7 +77,8 @@ char* Stream::getHeaderAddressFromElement( char* element, std::size_t id )
 
 char* Stream::getHeaderAddress( std::size_t id )
 {
-    if( id < getGroupHeader()->count )
+    // No element is held: no image.
+    if( getGroupHeader() && id < getGroupHeader()->count )
     {
         return getHeaderAddressFromElement( m_element.data, id );
     }
@@ -131,7 +132,8 @@ size_t Stream::getSize( std::size_t id )
 
 size_t Stream::getMaxSize()
 {
-    return getGroupHeader()->max_size;
+    group_header_t* header = getGroupHeader();
+    return header ? header->max_size : 0;
 }
 
 bool Stream::setSize( std::size_t id, uint32_t size )

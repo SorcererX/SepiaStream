@@ -1,6 +1,7 @@
 #ifndef SEPIA_DATABUFFER_H
 #define SEPIA_DATABUFFER_H
 #include <vector>
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 
@@ -27,10 +28,18 @@ public:
         unsigned int current_index;
         unsigned int elements;
         std::size_t elem_size;
+        // sm_readyMagic once the creator has set up the header and the semaphores; readers wait for it.
+        uint32_t ready;
     } header_t;
+
+    static constexpr uint32_t sm_readyMagic = 0x53455049; // "SEPI"
 
     DataBuffer( std::string a_name );
     DataBuffer( std::string a_name, unsigned int count, std::size_t elem_size );
+    ~DataBuffer();
+    DataBuffer( const DataBuffer& ) = delete;
+    DataBuffer& operator=( const DataBuffer& ) = delete;
+
     void getReadAccess( elem_t& element );
     void getWriteAccess( elem_t& element );
     void releaseWriteAccess( elem_t& element );

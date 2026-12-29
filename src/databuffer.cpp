@@ -31,6 +31,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/ipc.h>
+#include <sys/sem.h>
+#include <sys/stat.h>
+#include <atomic>
 
 
 namespace sepia
@@ -41,11 +44,37 @@ DataBuffer::DataBuffer( std::string a_name,
                                            , m_name( a_name )
                                            , m_semaphore( NULL )
 {
-    m_created = sepia::SharedMemory::init( m_name,
-                                              sizeof( DataBuffer::header_t ) + count*( elem_size + sizeof( info_t ) ),
-                                              &m_fd );
+    const std::size_t bytes = sizeof( DataBuffer::header_t ) + count*( elem_size + sizeof( info_t ) );
+    m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
 
     sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
+
+    if( !m_created )
+    {
+        // A buffer of this name exists already, e.g. left by an earlier run. Reuse it only if it has the same
+        // shape: frames would be written past the end of a smaller one. Otherwise replace it (and its semaphores).
+        struct stat desc;
+        fstat( m_fd, &desc );
+        const header_t* existing = static_cast<const header_t*>( static_cast<void*>( m_memoryPool ) );
+        if( static_cast<std::size_t>( desc.st_size ) != bytes || existing->elements != count || existing->elem_size != elem_size )
+        {
+            std::cout << "SHM: existing buffer has another size, recreating it" << std::endl;
+            if( static_cast<std::size_t>( desc.st_size ) >= sizeof( header_t ) )
+            {
+                const int semid = semget( existing->sem_key, 0, 0 );
+                if( semid >= 0 )
+                {
+                    semctl( semid, 0, IPC_RMID );
+                }
+            }
+
+            sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+            ::close( m_fd );
+            sepia::SharedMemory::close( m_name );
+            m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
+            sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
+        }
+    }
 
     if( m_created )
     {
@@ -80,23 +109,60 @@ DataBuffer::DataBuffer( std::string a_name,
         std::cout << "header elements: " << m_header->elements << std::endl;
     }
     m_semaphore = new sepia::Semaphore( m_header->sem_key, m_header->elements );
+    // Set last, so readers open the buffer only when the header and the semaphores are complete.
+    std::atomic_ref<uint32_t>( m_header->ready ).store( sm_readyMagic, std::memory_order_release );
 }
 
-DataBuffer::DataBuffer( std::string a_name ) : m_memoryPool( NULL)
+DataBuffer::DataBuffer( std::string a_name ) : m_memoryPool( NULL )
                                              , m_name( a_name )
+                                             , m_header( NULL )
                                              , m_semaphore( NULL )
+                                             , m_fd( -1 )
                                              , m_created( false )
 {
-    while( !sepia::SharedMemory::open( m_name, &m_fd ) )
+    // Retried every 100 ms: the buffer may not exist yet, or its creator may not have set it up yet (the file
+    // exists before it has its size, header and semaphores).
+    while( true )
     {
-        // open not successful, retrying in 100 ms.
+        if( sepia::SharedMemory::open( m_name, &m_fd ) )
+        {
+            struct stat desc;
+            if( fstat( m_fd, &desc ) == 0 && static_cast<std::size_t>( desc.st_size ) >= sizeof( header_t ) )
+            {
+                sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
+                header_t* header = static_cast<header_t*>( static_cast<void*>( m_memoryPool ) );
+                if( std::atomic_ref<uint32_t>( header->ready ).load( std::memory_order_acquire ) == sm_readyMagic )
+                {
+                    m_header = header;
+                    break;
+                }
+
+                sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+                m_memoryPool = NULL;
+            }
+
+            ::close( m_fd );
+            m_fd = -1;
+        }
+
         usleep( 100000 );
     }
-    sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
 
-    void* addr = static_cast<void*>( m_memoryPool );
-    m_header = static_cast<header_t*>( addr );
     m_semaphore = new sepia::Semaphore( m_header->sem_key, m_header->elements );
+}
+
+DataBuffer::~DataBuffer()
+{
+    delete m_semaphore;
+    if( m_memoryPool )
+    {
+        sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+    }
+
+    if( m_fd >= 0 )
+    {
+        ::close( m_fd );
+    }
 }
 
 void DataBuffer::get( unsigned int index, elem_t& elem )
@@ -149,17 +215,13 @@ void DataBuffer::getWriteAccess( elem_t& element )
     {
         unsigned int real_idx = index % m_header->elements;
 
-        if( m_semaphore->getVal( real_idx ) == m_header->elements )
+        // Checked and taken in one step, so a reader can not take it in between.
+        if( m_semaphore->tryWaitAll( real_idx ) )
         {
-            m_semaphore->waitAll( real_idx );
             m_header->current_index = real_idx;
             get( real_idx, element );
             element.info->complete = false;
             return ;
-        }
-        else
-        {
-            std::cout << "DEBUG: " << index << ", " << real_idx << ", " << m_semaphore->getVal( real_idx ) << std::endl;
         }
     }
     std::cout << "no free index found." << std::endl;

@@ -9,6 +9,8 @@ namespace sepia
         void init( key_t key, int count, int* semid );
         void post( int semid, int num, int count = 0 );
         void wait( int semid, int num, int count = 0 );
+        // Takes count without waiting; false if not available.
+        bool tryWait( int semid, int num, int count );
         void setVal( int semid, int num, int val );
         int getVal( int semid, int num );
     }

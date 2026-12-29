@@ -11,6 +11,8 @@ public:
     Semaphore( int shmid );
     void postAll( int number );
     void waitAll( int number );
+    // Takes all counts if they are all free, without waiting; false if a reader holds one.
+    bool tryWaitAll( int number );
     void post( int number );
     void wait( int number );
     int getVal( int number );

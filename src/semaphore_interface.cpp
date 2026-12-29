@@ -29,6 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/sem.h>
 #include <iostream>
 #include <unistd.h>
+#include <cerrno>
 
 namespace sepia
 {
@@ -113,8 +114,32 @@ void wait( int semid, int num, int count )
 
     if( semop( semid, &sb, 1 ) == -1 )
     {
+        if( errno == EIDRM || errno == EINVAL )
+        {
+            // The semaphores were removed with the buffer: pause, so a reader that retries does not spin.
+            usleep( 100000 );
+            return;
+        }
+
         std::cerr << "Semaphore::waitSem - " << num << " FAIL." << std::endl;
     }
+}
+
+bool tryWait( int semid, int num, int count )
+{
+    struct sembuf sb;
+    sb.sem_num = num;
+    sb.sem_op = -count;
+    sb.sem_flg = SEM_UNDO | IPC_NOWAIT;
+    while( semop( semid, &sb, 1 ) == -1 )
+    {
+        if( errno != EINTR )
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void post( int semid, int num, int count )
@@ -124,7 +149,8 @@ void post( int semid, int num, int count )
     sb.sem_op = count;  // free resource
     sb.sem_flg = SEM_UNDO;
 
-    if( semop( semid, &sb, 1 ) == -1 )
+    // Removed with the buffer (its writer exited): nothing to give back.
+    if( semop( semid, &sb, 1 ) == -1 && errno != EIDRM && errno != EINVAL )
     {
         std::cerr << "Semaphore::postSem - " << num << " FAIL." << std::endl;
     }
