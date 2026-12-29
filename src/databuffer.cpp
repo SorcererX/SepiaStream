@@ -28,6 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sepia/semaphore.h>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/ipc.h>
@@ -70,9 +71,15 @@ DataBuffer::DataBuffer( std::string a_name,
             }
 
             sepia::SharedMemory::unmap( m_fd, m_memoryPool );
-            ::close( m_fd );
             sepia::SharedMemory::close( m_name );
+            ::close( m_fd );
             m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
+            if( !m_created )
+            {
+                // Another writer may have created a different buffer before we reopened the name.
+                ::close( m_fd );
+                throw std::runtime_error( "Could not replace stream " + m_name );
+            }
             sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
         }
     }

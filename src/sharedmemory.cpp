@@ -29,6 +29,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/fcntl.h>
+#include <sys/file.h>
+#include <system_error>
 #include <iostream>
 #include <unistd.h>
 #include <cstring>
@@ -38,34 +40,45 @@ namespace sepia {
 
 bool SharedMemory::init( std::string& name, std::size_t bytes, int* fd )
 {
-    bool retval;
-
-    *fd = shm_open( name.c_str(), O_CREAT | O_RDWR | O_EXCL, 0777 );
-
-    if( *fd >= 0 )
+    struct stat desc;
+    do
     {
-        retval = true;
-
-        if (ftruncate( *fd, bytes) == -1)
+        *fd = shm_open( name.c_str(), O_CREAT | O_RDWR, 0777 );
+        if( *fd < 0 )
         {
-            std::cerr << "Unable to allocate " << bytes << std::endl;
-            shm_unlink( name.c_str() );
-            exit(1);
+            throw std::system_error( errno, std::generic_category(), "Opening stream " + name );
         }
 
+        // Lock before sizing, mapping or replacing the buffer. Readers use open() without taking the lock.
+        if( flock( *fd, LOCK_EX | LOCK_NB ) == -1 || fstat( *fd, &desc ) == -1 )
+        {
+            const int error = errno;
+            ::close( *fd );
+            throw std::system_error( error, std::generic_category(), "Acquiring writer for " + name );
+        }
+
+        // The previous writer may have unlinked this object between shm_open() and flock().
+        if( desc.st_nlink == 0 )
+        {
+            ::close( *fd );
+        }
     }
-    else if( errno == EEXIST )
+    while( desc.st_nlink == 0 );
+
+    if( desc.st_size != 0 )
     {
-        *fd = shm_open( name.c_str(), O_RDWR, 0777 );
-        retval = false;
-    }
-    else
-    {
-       std::cerr << "ERROR: " << strerror( errno ) << std::endl;
-       exit(1);
+        return false;
     }
 
-    return retval;
+    // The first writer to hold the lock initializes the object, even if another process opened it first.
+    if( ftruncate( *fd, bytes ) == -1 )
+    {
+        const int error = errno;
+        shm_unlink( name.c_str() );
+        ::close( *fd );
+        throw std::system_error( error, std::generic_category(), "Sizing stream " + name );
+    }
+    return true;
 }
 
 bool SharedMemory::open( std::string& name, int* fd )

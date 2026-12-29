@@ -72,6 +72,7 @@ Writer::~Writer()
     {
         m_buffer->remove();
     }
+    delete m_buffer;
 }
 
 void Writer::setRemoveOnExit( bool a_remove )

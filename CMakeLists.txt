@@ -9,6 +9,7 @@ set(CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR})
 
 set(BUILD_EXAMPLES ON CACHE BOOL "Build examples")
 set(BUILD_DAEMONS ON CACHE BOOL "Build daemons")
+set(BUILD_TESTING OFF CACHE BOOL "Build tests")
 
 set( NETWORK_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/network/tcpsocket.h
@@ -46,6 +47,14 @@ target_link_libraries( ${PROJECT_NAME} -lrt )
 
 add_subdirectory(examples)
 add_subdirectory(daemons)
+
+if(BUILD_TESTING)
+    enable_testing()
+    add_executable( single_writer tests/single_writer.cpp )
+    target_link_libraries( single_writer SepiaStream )
+    add_test( NAME single_writer COMMAND single_writer )
+    set_tests_properties( single_writer PROPERTIES TIMEOUT 20 )
+endif()
 
 install( TARGETS ${PROJECT_NAME} DESTINATION lib )
 install( FILES ${SEPIA_INCLUDES}   DESTINATION include/sepia )
