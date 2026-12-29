@@ -32,9 +32,47 @@ Reader::Reader( const std::string& name ) : Stream( name )
     m_buffer->getReadAccess( m_element );
 }
 
+Reader::Reader( const std::string& a_name, int a_timeoutMs ) : Stream( a_name, a_timeoutMs )
+{
+}
+
+Reader::~Reader()
+{
+    release();
+    delete m_buffer;
+}
+
+bool Reader::isOpen() const
+{
+    return m_buffer->isOpen();
+}
+
 void Reader::update()
 {
     m_buffer->releaseReadAccess( m_element );
     m_buffer->getReadAccess( m_element );
+}
+
+bool Reader::update( int a_timeoutMs )
+{
+    m_buffer->releaseReadAccess( m_element );
+    return m_buffer->getReadAccess( m_element, a_timeoutMs );
+}
+
+bool Reader::latest( int a_timeoutMs )
+{
+    m_buffer->releaseReadAccess( m_element );
+    return m_buffer->getLatestReadAccess( m_element, a_timeoutMs );
+}
+
+bool Reader::latest( int a_timeoutMs, uint64_t a_newerThan )
+{
+    m_buffer->releaseReadAccess( m_element );
+    return m_buffer->getLatestReadAccess( m_element, a_timeoutMs, a_newerThan );
+}
+
+void Reader::release()
+{
+    m_buffer->releaseReadAccess( m_element );
 }
 }

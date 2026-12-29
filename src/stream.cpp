@@ -44,6 +44,13 @@ Stream::Stream( std::string name )
     m_buffer = new sepia::DataBuffer( name );
 }
 
+Stream::Stream( std::string name, int a_timeoutMs )
+{
+    m_element.data = NULL;
+    m_element.info = NULL;
+    m_buffer = new sepia::DataBuffer( name, a_timeoutMs );
+}
+
 Stream::group_header_t* Stream::getGroupHeaderFromElement( char* element )
 {
     if( element )
@@ -77,7 +84,7 @@ char* Stream::getHeaderAddressFromElement( char* element, std::size_t id )
 
 char* Stream::getHeaderAddress( std::size_t id )
 {
-    // No element is held: no image.
+    // No element is held (e.g. a reader that timed out): no image.
     if( getGroupHeader() && id < getGroupHeader()->count )
     {
         return getHeaderAddressFromElement( m_element.data, id );
@@ -128,6 +135,11 @@ size_t Stream::getSize( std::size_t id )
     {
         return 0;
     }
+}
+
+uint64_t Stream::getSequence() const
+{
+    return m_element.info ? m_element.info->sequence : 0;
 }
 
 size_t Stream::getMaxSize()

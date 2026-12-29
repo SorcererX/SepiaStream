@@ -35,11 +35,15 @@ public:
     char* getAddress( std::size_t id );
     std::size_t getSize( std::size_t id );
     std::size_t getMaxSize();
+    // Sequence of the frame held: 1 for the first frame the writer published, then counting up (gaps are frames
+    // this reader skipped); 0 when no frame is held.
+    uint64_t getSequence() const;
     image_header_t* getHeader( std::size_t id );
     group_header_t* getGroupHeader();
 
 protected:
     Stream( std::string name );
+    Stream( std::string name, int a_timeoutMs );
     Stream( std::string name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp );
     bool setSize( std::size_t id, uint32_t size );
     char* getHeaderAddressFromElement( char* element, std::size_t id );

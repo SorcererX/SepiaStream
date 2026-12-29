@@ -15,6 +15,8 @@ public:
     bool tryWaitAll( int number );
     void post( int number );
     void wait( int number );
+    // Takes one count, waiting up to a_timeoutMs (negative: forever). False on timeout or error.
+    bool timedWait( int number, int a_timeoutMs );
     int getVal( int number );
     void setVal( int number, int value );
 private:

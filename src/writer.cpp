@@ -110,6 +110,6 @@ void Writer::update()
         memcpy( getHeaderAddress( i), getHeaderAddressFromElement( m_previousElement.data, i ), sizeof( image_header_t ) );
     }
 
-    m_buffer->releaseWriteAccess( m_previousElement );
+    m_buffer->publish( m_previousElement );
 }
 }

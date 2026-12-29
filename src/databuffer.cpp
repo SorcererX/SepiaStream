@@ -33,6 +33,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/ipc.h>
 #include <sys/sem.h>
 #include <sys/stat.h>
+#include <ctime>
 #include <atomic>
 
 
@@ -88,6 +89,7 @@ DataBuffer::DataBuffer( std::string a_name,
 
         // storing properties
         m_header->current_index = 0;
+        m_header->published_count = 0;
         m_header->elements = count;
         m_header->elem_size = elem_size;
 
@@ -96,6 +98,7 @@ DataBuffer::DataBuffer( std::string a_name,
         {
             get( i, element );
             element.info->complete = false;
+            element.info->sequence = 0;
             element.info->index = i;
             element.info->size = m_header->elem_size;
             std::cout << "element.info->index: " << element.info->index << std::endl;
@@ -113,16 +116,20 @@ DataBuffer::DataBuffer( std::string a_name,
     std::atomic_ref<uint32_t>( m_header->ready ).store( sm_readyMagic, std::memory_order_release );
 }
 
-DataBuffer::DataBuffer( std::string a_name ) : m_memoryPool( NULL )
-                                             , m_name( a_name )
-                                             , m_header( NULL )
-                                             , m_semaphore( NULL )
-                                             , m_fd( -1 )
-                                             , m_created( false )
+DataBuffer::DataBuffer( std::string a_name ) : DataBuffer( a_name, -1 )
 {
-    // Retried every 100 ms: the buffer may not exist yet, or its creator may not have set it up yet (the file
-    // exists before it has its size, header and semaphores).
-    while( true )
+}
+
+DataBuffer::DataBuffer( std::string a_name, int a_timeoutMs ) : m_memoryPool( NULL )
+                                                              , m_name( a_name )
+                                                              , m_header( NULL )
+                                                              , m_semaphore( NULL )
+                                                              , m_fd( -1 )
+                                                              , m_created( false )
+{
+    // Retried every 100 ms until the timeout: the buffer may not exist yet, or its creator may not have set it up
+    // yet (the file exists before it has its size, header and semaphores).
+    for( int waited = 0; ; waited += 100 )
     {
         if( sepia::SharedMemory::open( m_name, &m_fd ) )
         {
@@ -145,6 +152,11 @@ DataBuffer::DataBuffer( std::string a_name ) : m_memoryPool( NULL )
             m_fd = -1;
         }
 
+        if( a_timeoutMs >= 0 && waited >= a_timeoutMs )
+        {
+            return;
+        }
+
         usleep( 100000 );
     }
 
@@ -163,6 +175,11 @@ DataBuffer::~DataBuffer()
     {
         ::close( m_fd );
     }
+}
+
+bool DataBuffer::isOpen() const
+{
+    return m_header != NULL;
 }
 
 void DataBuffer::get( unsigned int index, elem_t& elem )
@@ -207,6 +224,113 @@ void DataBuffer::getReadAccess( elem_t& element )
     }
 }
 
+bool DataBuffer::getReadAccess( elem_t& element, int a_timeoutMs )
+{
+    if( !m_header )
+    {
+        return false;
+    }
+
+    // Wait on the element the writer fills now; it becomes readable when the writer publishes it.
+    // A negative timeout waits forever, like getReadAccess( element ).
+    timespec start;
+    clock_gettime( CLOCK_MONOTONIC, &start );
+
+    while( element.data == NULL )
+    {
+        int left = a_timeoutMs;
+        if( a_timeoutMs >= 0 )
+        {
+            timespec now;
+            clock_gettime( CLOCK_MONOTONIC, &now );
+            left = a_timeoutMs - static_cast<int>( ( now.tv_sec - start.tv_sec ) * 1000 + ( now.tv_nsec - start.tv_nsec ) / 1000000 );
+            if( left < 0 )
+            {
+                return false;
+            }
+        }
+
+        unsigned int index = m_header->current_index;
+
+        if( !m_semaphore->timedWait( index, left ) )
+        {
+            return false;
+        }
+
+        get( index, element );
+
+        if( !element.info->complete )
+        {
+            // The writer released the element without publishing it (e.g. it closed): keep waiting.
+            releaseReadAccess( element );
+            usleep( 10000 );
+        }
+    }
+
+    return true;
+}
+
+bool DataBuffer::getLatestReadAccess( elem_t& element, int a_timeoutMs )
+{
+    return getLatestReadAccess( element, a_timeoutMs, 0 );
+}
+
+bool DataBuffer::getLatestReadAccess( elem_t& element, int a_timeoutMs, uint64_t a_newerThan )
+{
+    if( !m_header )
+    {
+        return false;
+    }
+
+    timespec start;
+    clock_gettime( CLOCK_MONOTONIC, &start );
+    unsigned int published = m_header->last_published;
+
+    if( published > 0 && published <= m_header->elements )
+    {
+        // The writer reuses an element only when no reader holds it, so it can only have started a new frame
+        // in it if it went round the whole ring meanwhile; then the frame is not complete, and we wait instead.
+        if( m_semaphore->timedWait( published - 1, 0 ) )
+        {
+            get( published - 1, element );
+            if( element.info->complete && element.info->sequence > a_newerThan )
+            {
+                return true;
+            }
+
+            releaseReadAccess( element );
+        }
+    }
+
+    // Wait for the frame being written: when published, it is newer than every frame published before.
+    while( true )
+    {
+        int left = a_timeoutMs;
+        if( a_timeoutMs >= 0 )
+        {
+            timespec now;
+            clock_gettime( CLOCK_MONOTONIC, &now );
+            left = a_timeoutMs - static_cast<int>( ( now.tv_sec - start.tv_sec ) * 1000 + ( now.tv_nsec - start.tv_nsec ) / 1000000 );
+            if( left < 0 )
+            {
+                return false;
+            }
+        }
+
+        if( !getReadAccess( element, left ) )
+        {
+            return false;
+        }
+
+        if( element.info->sequence > a_newerThan )
+        {
+            return true;
+        }
+
+        releaseReadAccess( element );
+    }
+}
+
 void DataBuffer::getWriteAccess( elem_t& element )
 {
     // locate free buffer.
@@ -245,6 +369,18 @@ void DataBuffer::releaseWriteAccess( elem_t& element )
     }
     element.data = NULL;
     element.info = NULL;
+}
+
+void DataBuffer::publish( elem_t& element )
+{
+    if( element.info )
+    {
+        element.info->sequence = ++m_header->published_count;
+        element.info->complete = true;
+        m_header->last_published = element.info->index + 1;
+    }
+
+    releaseWriteAccess( element );
 }
 
 void DataBuffer::releaseReadAccess( elem_t& element )

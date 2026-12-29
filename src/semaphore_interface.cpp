@@ -30,6 +30,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iostream>
 #include <unistd.h>
 #include <cerrno>
+#include <ctime>
 
 namespace sepia
 {
@@ -122,6 +123,94 @@ void wait( int semid, int num, int count )
         }
 
         std::cerr << "Semaphore::waitSem - " << num << " FAIL." << std::endl;
+    }
+}
+
+// Time from now until a_deadline (CLOCK_MONOTONIC), at least 0.
+static struct timespec timeLeft( const struct timespec& a_deadline )
+{
+    struct timespec now;
+    clock_gettime( CLOCK_MONOTONIC, &now );
+    struct timespec left;
+    left.tv_sec = a_deadline.tv_sec - now.tv_sec;
+    left.tv_nsec = a_deadline.tv_nsec - now.tv_nsec;
+    if( left.tv_nsec < 0 )
+    {
+        left.tv_sec--;
+        left.tv_nsec += 1000000000L;
+    }
+
+    if( left.tv_sec < 0 )
+    {
+        left.tv_sec = 0;
+        left.tv_nsec = 0;
+    }
+
+    return left;
+}
+
+bool timedWait( int semid, int num, int count, int timeoutMs )
+{
+    struct sembuf sb;
+    sb.sem_num = num;
+    sb.sem_op = -count;
+    sb.sem_flg = SEM_UNDO;
+
+    struct timespec deadline;
+    clock_gettime( CLOCK_MONOTONIC, &deadline );
+    deadline.tv_sec += timeoutMs / 1000;
+    deadline.tv_nsec += ( timeoutMs % 1000 ) * 1000000L;
+    if( deadline.tv_nsec >= 1000000000L )
+    {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    while( true )
+    {
+        int result;
+        if( timeoutMs < 0 )
+        {
+            result = semop( semid, &sb, 1 );
+        }
+        else
+        {
+            // semtimedop takes a relative timeout: recompute it, since a signal restarts the wait.
+            struct timespec left = timeLeft( deadline );
+            result = semtimedop( semid, &sb, 1, &left );
+        }
+
+        if( result == 0 )
+        {
+            return true;
+        }
+
+        if( errno == EINTR )
+        {
+            continue;
+        }
+
+        if( errno == EIDRM || errno == EINVAL )
+        {
+            // The semaphores were removed with the buffer (its writer is gone): nothing can arrive, so wait out
+            // the timeout as if no frame came, rather than return at once and make the caller spin.
+            if( timeoutMs > 0 )
+            {
+                struct timespec left = timeLeft( deadline );
+                while( nanosleep( &left, &left ) == -1 && errno == EINTR )
+                {
+                }
+            }
+
+            return false;
+        }
+
+        if( errno != EAGAIN )
+        {
+            std::cerr << "Semaphore::timedWait - " << num << " FAIL." << std::endl;
+        }
+
+        return false;
     }
 }
 

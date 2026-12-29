@@ -63,6 +63,16 @@ void Semaphore::wait( int id )
     }
 }
 
+bool Semaphore::timedWait( int id, int a_timeoutMs )
+{
+    if( id < m_count )
+    {
+        return semaphore_interface::timedWait( m_semid, id, 1, a_timeoutMs );
+    }
+
+    return false;
+}
+
 void Semaphore::waitAll( int id )
 {
     if( id < m_count )
