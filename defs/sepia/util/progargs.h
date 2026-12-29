@@ -2,6 +2,7 @@
 #define SEPIA_UTIL_PROGARGS_H
 #include <map>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <typeinfo>
 
@@ -36,29 +37,39 @@ template <typename T> T ProgArgs::value( const std::string& a_string, bool* a_va
 {
     const std::string val = value( a_string, a_valid );
 
-    if( typeid(T) == typeid(int) )
+    // Chosen when compiled: a type without a conversion here does not compile (it used to return nothing).
+    if constexpr( std::is_same_v< T, bool > )
+    {
+        // 1 or true (as the default is written, std::to_string gives 1 or 0).
+        return val == "1" || val == "true";
+    }
+    else if constexpr( std::is_same_v< T, int > )
     {
         return std::stoi( val );
     }
-    else if( typeid(T) == typeid(float) )
+    else if constexpr( std::is_same_v< T, float > )
     {
         return std::stof( val );
     }
-    else if( typeid(T) == typeid(double) )
+    else if constexpr( std::is_same_v< T, double > )
     {
         return std::stod( val );
     }
-    else if( typeid(T) == typeid(long) )
+    else if constexpr( std::is_same_v< T, long > )
     {
         return std::stol( val );
     }
-    else if( typeid(T) == typeid(long long) )
+    else if constexpr( std::is_same_v< T, long long > )
     {
         return std::stoll( val );
     }
-    else if( typeid(T) == typeid(long double) )
+    else if constexpr( std::is_same_v< T, long double > )
     {
         return std::stold( val );
+    }
+    else
+    {
+        static_assert( sizeof( T ) == 0, "ProgArgs::value: no conversion to this type" );
     }
 }
 
