@@ -30,6 +30,16 @@ public:
         uint32_t black_level;
         uint32_t bpp;
         uint32_t channels;
+        // Where the image is on the sensor: its top left pixel, in pixels at its binning (0, 0 when unknown).
+        uint32_t offset_x;
+        uint32_t offset_y;
+        // The binning the image was taken with (2: 2x2), or 0 when unknown.
+        uint32_t binning;
+        // The bits of each sample the sensor gives (12: 0 to 4095), or 0 when unknown; and how far they are shifted
+        // up in the sample (4: 12 bits at the top of 16, as ZWO's RAW16). The white level is
+        // ( ( 1 << bit_depth ) - 1 ) << bit_shift.
+        uint32_t bit_depth;
+        uint32_t bit_shift;
     };
 
     char* getAddress( std::size_t id );

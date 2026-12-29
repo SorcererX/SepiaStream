@@ -54,6 +54,12 @@ Writer::Writer( const std::string& name, uint32_t images, uint32_t width, uint32
         hdr->fourcc = 0;
         hdr->bpp = bpp;
         hdr->black_level = 0;
+        hdr->channels = 1;
+        hdr->offset_x = 0;
+        hdr->offset_y = 0;
+        hdr->binning = 0;
+        hdr->bit_depth = 0;
+        hdr->bit_shift = 0;
     }
 }
 
