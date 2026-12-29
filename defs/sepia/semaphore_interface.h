@@ -14,6 +14,7 @@ namespace sepia
         bool tryWait( int semid, int num, int count );
         void setVal( int semid, int num, int val );
         int getVal( int semid, int num );
+        void remove( int semid );
     }
 }
 

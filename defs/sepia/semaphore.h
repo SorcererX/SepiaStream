@@ -19,6 +19,8 @@ public:
     bool timedWait( int number, int a_timeoutMs );
     int getVal( int number );
     void setVal( int number, int value );
+    // Removes the semaphore set from the system.
+    void remove();
 private:
     int m_count;
     int m_semid;

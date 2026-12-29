@@ -30,8 +30,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace sepia
 {
-Writer::Writer( const std::string& name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp )
-    : Stream( name, images, width, height, bpp )
+Writer::Writer( const std::string& name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp, uint32_t a_buffers )
+    : Stream( name, images, width, height, bpp, a_buffers )
 {
     m_previousElement.data = NULL;
     m_previousElement.info = NULL;
@@ -62,6 +62,15 @@ Writer::~Writer()
     // release acquired semaphores.
     m_buffer->releaseWriteAccess( m_previousElement );
     m_buffer->releaseWriteAccess( m_element );
+    if( m_removeOnExit )
+    {
+        m_buffer->remove();
+    }
+}
+
+void Writer::setRemoveOnExit( bool a_remove )
+{
+    m_removeOnExit = a_remove;
 }
 
 bool Writer::setSize( std::size_t id, uint32_t width, uint32_t height, uint32_t bpp )

@@ -29,12 +29,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace sepia
 {
-Stream::Stream( std::string name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp )
+Stream::Stream( std::string name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp, uint32_t a_buffers )
 {
     m_element.data = NULL;
     m_element.info = NULL;
     std::size_t required_size = sizeof( group_header_t ) + images * ( sizeof( image_header_t ) + width*height*bpp/8 );
-    m_buffer = new sepia::DataBuffer( name, 16, required_size );
+    m_buffer = new sepia::DataBuffer( name, a_buffers, required_size );
 }
 
 Stream::Stream( std::string name )

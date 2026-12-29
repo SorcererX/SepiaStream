@@ -89,6 +89,11 @@ void Semaphore::setVal( int id, int value )
     }
 }
 
+void Semaphore::remove()
+{
+    semaphore_interface::remove( m_semid );
+}
+
 bool Semaphore::tryWaitAll( int id )
 {
     return id < m_count && semaphore_interface::tryWait( m_semid, id, m_count );

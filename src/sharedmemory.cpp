@@ -88,7 +88,9 @@ void SharedMemory::mapWrite( int fd, char **address )
 
     fstat( fd, &desc );
 
-    *address = (char*) mmap(0, desc.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    // MAP_POPULATE maps all pages now: otherwise every 4 KB page faults when first touched, which made the first
+    // frames written to a new buffer about 9 times slower (and the first reads of them slower too).
+    *address = (char*) mmap(0, desc.st_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
     if ( *address == (void *) -1) {
         std::cerr << "mmap failed : " << strerror(errno) << std::endl;
         exit(1);

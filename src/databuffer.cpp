@@ -393,6 +393,16 @@ void DataBuffer::releaseReadAccess( elem_t& element )
     element.info = NULL;
 }
 
+void DataBuffer::remove()
+{
+    if( m_semaphore )
+    {
+        m_semaphore->remove();
+    }
+
+    sepia::SharedMemory::close( m_name );
+}
+
 unsigned int DataBuffer::getElementSize()
 {
     if( m_header )

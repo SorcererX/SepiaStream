@@ -44,7 +44,7 @@ public:
 protected:
     Stream( std::string name );
     Stream( std::string name, int a_timeoutMs );
-    Stream( std::string name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp );
+    Stream( std::string name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp, uint32_t a_buffers );
     bool setSize( std::size_t id, uint32_t size );
     char* getHeaderAddressFromElement( char* element, std::size_t id );
     char* getHeaderAddress( std::size_t id );

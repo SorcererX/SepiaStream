@@ -62,6 +62,9 @@ public:
     // Marks the element as complete and the latest one, then releases it to readers.
     void publish( elem_t& element );
     void releaseReadAccess( elem_t& element );
+    // Removes the buffer's name and semaphores from the system. Readers that have it mapped keep their mapping;
+    // their waits then time out.
+    void remove();
 
     unsigned int getElementSize();
     unsigned int getElementCount();

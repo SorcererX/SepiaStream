@@ -253,6 +253,11 @@ void setVal( int semid, int num, int val )
     semctl( semid, num, SETVAL, arg );
 }
 
+void remove( int semid )
+{
+    semctl( semid, 0, IPC_RMID );
+}
+
 int getVal( int semid, int num )
 {
     return semctl( semid, num, GETVAL );
