@@ -9,7 +9,7 @@ class Writer : public Stream
 {
 public:
     // a_buffers: frames in the ring buffer; a reader holds one while it reads, the writer fills another.
-    // Throws std::system_error (EWOULDBLOCK) if another writer holds this stream.
+    // Throws std::runtime_error if another writer owns this stream.
     Writer( const std::string& name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp, uint32_t a_buffers = 16 );
     ~Writer();
     Writer( const Writer& ) = delete;

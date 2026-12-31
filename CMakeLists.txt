@@ -1,4 +1,6 @@
 cmake_minimum_required( VERSION 3.16.3 )
+# The element locks wait with os_sync_wait_on_address, which macOS has from 14.4 (set before project()).
+set( CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Oldest macOS version to run on (14.4 or newer)" )
 project(SepiaStream C CXX ASM)
 include( ExternalProject )
 
@@ -20,9 +22,7 @@ set( SEPIA_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/writer.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/stream.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/databuffer.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/semaphore_interface.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/semaphore.h )
+    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h )
 set( UTIL_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/threadobject.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/helper.h
@@ -43,7 +43,10 @@ include_directories(defs)
 
 add_library( ${PROJECT_NAME} ${SRC_LIST} ${HEADER_FILES} )
 
-target_link_libraries( ${PROJECT_NAME} -lrt )
+# shm_open is in librt on Linux and FreeBSD; macOS has no librt (it is in libSystem).
+if( NOT APPLE )
+    target_link_libraries( ${PROJECT_NAME} -lrt )
+endif()
 
 add_subdirectory(examples)
 add_subdirectory(daemons)

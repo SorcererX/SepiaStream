@@ -24,67 +24,72 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <sepia/sharedmemory.h>
+#include <cerrno>
 #include <cstdio>
-#include <sys/errno.h>
-#include <sys/stat.h>
-#include <sys/mman.h>
-#include <sys/fcntl.h>
-#include <sys/file.h>
-#include <system_error>
-#include <iostream>
-#include <unistd.h>
 #include <cstring>
+#include <fcntl.h>
+#include <iostream>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 
 namespace sepia {
 
+namespace {
+// POSIX shared memory names start with '/': FreeBSD and macOS need it, and Linux treats "name" and "/name" alike
+// (/dev/shm/name). macOS also limits names to 31 characters.
+std::string shmName( const std::string& a_name )
+{
+    return !a_name.empty() && a_name[ 0 ] == '/' ? a_name : "/" + a_name;
+}
+
+// Maps every page at once, where the system can: otherwise every 4 KB page faults when first touched, which made the
+// first frames written to a new buffer about 9 times slower on Linux (and the first reads of them slower too).
+#if defined( MAP_POPULATE )
+constexpr int sm_prefault = MAP_POPULATE;
+#elif defined( MAP_PREFAULT_READ )
+constexpr int sm_prefault = MAP_PREFAULT_READ;
+#else
+constexpr int sm_prefault = 0;
+#endif
+}
+
 bool SharedMemory::init( std::string& name, std::size_t bytes, int* fd )
 {
-    struct stat desc;
-    do
+    bool retval;
+
+    *fd = shm_open( shmName( name ).c_str(), O_CREAT | O_RDWR | O_EXCL, 0777 );
+
+    if( *fd >= 0 )
     {
-        *fd = shm_open( name.c_str(), O_CREAT | O_RDWR, 0777 );
-        if( *fd < 0 )
+        retval = true;
+
+        if (ftruncate( *fd, bytes) == -1)
         {
-            throw std::system_error( errno, std::generic_category(), "Opening stream " + name );
+            std::cerr << "Unable to allocate " << bytes << std::endl;
+            shm_unlink( shmName( name ).c_str() );
+            exit(1);
         }
 
-        // Lock before sizing, mapping or replacing the buffer. Readers use open() without taking the lock.
-        if( flock( *fd, LOCK_EX | LOCK_NB ) == -1 || fstat( *fd, &desc ) == -1 )
-        {
-            const int error = errno;
-            ::close( *fd );
-            throw std::system_error( error, std::generic_category(), "Acquiring writer for " + name );
-        }
-
-        // The previous writer may have unlinked this object between shm_open() and flock().
-        if( desc.st_nlink == 0 )
-        {
-            ::close( *fd );
-        }
     }
-    while( desc.st_nlink == 0 );
-
-    if( desc.st_size != 0 )
+    else if( errno == EEXIST )
     {
-        return false;
+        *fd = shm_open( shmName( name ).c_str(), O_RDWR, 0777 );
+        retval = false;
+    }
+    else
+    {
+       std::cerr << "ERROR: " << strerror( errno ) << std::endl;
+       exit(1);
     }
 
-    // The first writer to hold the lock initializes the object, even if another process opened it first.
-    if( ftruncate( *fd, bytes ) == -1 )
-    {
-        const int error = errno;
-        shm_unlink( name.c_str() );
-        ::close( *fd );
-        throw std::system_error( error, std::generic_category(), "Sizing stream " + name );
-    }
-    return true;
+    return retval;
 }
 
 bool SharedMemory::open( std::string& name, int* fd )
 {
-    //*fd = shm_open( name.c_str(), O_RDONLY, 0777 );
-    *fd = shm_open( name.c_str(), O_RDWR, 0777 );
+    *fd = shm_open( shmName( name ).c_str(), O_RDWR, 0777 );
     if( *fd >= 0 )
     {
         return true;
@@ -101,9 +106,7 @@ void SharedMemory::mapWrite( int fd, char **address )
 
     fstat( fd, &desc );
 
-    // MAP_POPULATE maps all pages now: otherwise every 4 KB page faults when first touched, which made the first
-    // frames written to a new buffer about 9 times slower (and the first reads of them slower too).
-    *address = (char*) mmap(0, desc.st_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+    *address = (char*) mmap(0, desc.st_size, PROT_READ | PROT_WRITE, MAP_SHARED | sm_prefault, fd, 0);
     if ( *address == (void *) -1) {
         std::cerr << "mmap failed : " << strerror(errno) << std::endl;
         exit(1);
@@ -137,7 +140,7 @@ void SharedMemory::unmap( int fd, void* address )
 
 void SharedMemory::close( std::string& name )
 {
-    shm_unlink( name.c_str() );
+    shm_unlink( shmName( name ).c_str() );
 }
 
 
