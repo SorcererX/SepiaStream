@@ -31,7 +31,8 @@ namespace sepia
         // Wakes every thread waiting on the lock (e.g. after the buffer is marked removed).
         void wakeAll();
         // Frees the holds of processes that have exited. a_thorough also finds zombies (exited, not yet reaped), which
-        // costs a read of /proc; without it only processes that no longer exist are found. True if it freed any.
+        // costs a look in the process table; without it only processes that no longer exist are found. True if it
+        // freed any.
         bool reclaim( bool a_thorough = true );
 
     private:
@@ -57,7 +58,7 @@ namespace sepia
     static_assert( std::is_standard_layout_v< ElementLock > && std::is_trivially_default_constructible_v< ElementLock > && std::is_trivially_destructible_v< ElementLock >,
                    "ElementLock lives in shared memory: no virtual functions, trivial constructor and destructor" );
 
-    // The processes that hold locks (the platform part, with the futex calls in elementlock.cpp).
+    // The processes that hold locks (the platform part, with the waiting in elementlock.cpp: Linux, FreeBSD, macOS).
     namespace process
     {
         // The ID of the calling process, as the locks record it.

@@ -1,5 +1,6 @@
 #ifndef SEPIA_COMPRESSION_COMMON_H
 #define SEPIA_COMPRESSION_COMMON_H
+#include <cstddef>
 #include <cstdint>
 #include <zlib.h> // see http://www.zlib.net/
 

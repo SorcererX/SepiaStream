@@ -30,10 +30,27 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdio>
 #include <iostream>
 #include <thread>
-#include <linux/futex.h>
 #include <signal.h>
-#include <sys/syscall.h>
 #include <unistd.h>
+#if defined( __linux__ )
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#elif defined( __FreeBSD__ )
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/umtx.h>
+#include <sys/user.h>
+#elif defined( __APPLE__ )
+#include <Availability.h>
+#if __MAC_OS_X_VERSION_MIN_REQUIRED < 140400
+#error "SepiaStream: needs macOS 14.4 or newer (os_sync_wait_on_address)"
+#endif
+#include <os/os_sync_wait_on_address.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#else
+#error "SepiaStream: element locks need a way to wait on shared memory on this system (Linux, FreeBSD, macOS)"
+#endif
 
 namespace sepia
 {
@@ -47,8 +64,10 @@ namespace sepia
             return std::atomic_ref< uint32_t >( a_value );
         }
 
-        // The platform part: waiting on and waking a word in shared memory. The futex is a shared one (no
-        // FUTEX_PRIVATE_FLAG): the word is in memory mapped by several processes.
+        // The platform part: waiting on and waking a word in shared memory, between processes. waitWord returns when
+        // the word is no longer a_expected, after a wakeWord, after a_timeoutMs, or spuriously; callers check again.
+#if defined( __linux__ )
+        // A shared futex (no FUTEX_PRIVATE_FLAG): the word is in memory mapped by several processes.
         void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
         {
             timespec timeout{ a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
@@ -59,39 +78,45 @@ namespace sepia
         {
             syscall( SYS_futex, &a_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0 );
         }
-    }
-
-    namespace process
-    {
-        uint32_t id()
+#elif defined( __FreeBSD__ )
+        // umtx without the _PRIVATE variants, which work across processes. The timeout is relative (no flags).
+        void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
         {
-            return static_cast< uint32_t >( getpid() );
+            _umtx_time timeout{};
+            timeout._timeout = { a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
+            timeout._clockid = CLOCK_MONOTONIC;
+            _umtx_op( &a_word, UMTX_OP_WAIT_UINT, a_expected, reinterpret_cast< void* >( sizeof( timeout ) ), &timeout );
         }
 
-        // PIDs are not reused quickly on Linux, so a PID that is alive is taken to be the holder itself.
-        bool alive( uint32_t a_pid, bool a_thorough )
+        void wakeWord( uint32_t& a_word )
         {
-            if( a_pid == id() )
-            {
-                return true;
-            }
+            _umtx_op( &a_word, UMTX_OP_WAKE, INT_MAX, nullptr, nullptr );
+        }
+#elif defined( __APPLE__ )
+        // os_sync_wait_on_address with the SHARED flags, which work across processes (macOS 14.4 and newer).
+        void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
+        {
+            os_sync_wait_on_address_with_timeout( &a_word, a_expected, sizeof( uint32_t ), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+                                                  OS_CLOCK_MACH_ABSOLUTE_TIME, static_cast< uint64_t >( a_timeoutMs ) * 1000000 );
+        }
 
-            if( kill( static_cast< pid_t >( a_pid ), 0 ) != 0 && errno == ESRCH )
-            {
-                return false;
-            }
+        void wakeWord( uint32_t& a_word )
+        {
+            os_sync_wake_by_address_all( &a_word, sizeof( uint32_t ), OS_SYNC_WAKE_BY_ADDRESS_SHARED );
+        }
+#endif
 
-            if( !a_thorough )
-            {
-                return true;
-            }
-
+        // True if the process has exited but is not yet reaped by its parent (kill() still finds it). False when
+        // the system does not say, so a holder is only freed when it is known to be gone.
+        bool zombie( uint32_t a_pid )
+        {
+#if defined( __linux__ )
             char path[ 32 ];
             std::snprintf( path, sizeof( path ), "/proc/%u/stat", a_pid );
             FILE* file = std::fopen( path, "r" );
             if( !file )
             {
-                return errno != ENOENT;
+                return errno == ENOENT;
             }
 
             char text[ 512 ];
@@ -104,11 +129,49 @@ namespace sepia
                 if( text[ i - 1 ] == ')' )
                 {
                     const char state = i + 1 < length ? text[ i + 1 ] : '?';
-                    return state != 'Z' && state != 'X';
+                    return state == 'Z' || state == 'X';
                 }
             }
 
-            return true;
+            return false;
+#else
+            int mib[ 4 ] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast< int >( a_pid ) };
+            kinfo_proc info{};
+            std::size_t size = sizeof( info );
+            if( sysctl( mib, 4, &info, &size, nullptr, 0 ) != 0 || size < sizeof( info ) )
+            {
+                return false;
+            }
+#if defined( __FreeBSD__ )
+            return info.ki_stat == SZOMB;
+#else
+            return info.kp_proc.p_stat == SZOMB;
+#endif
+#endif
+        }
+    }
+
+    namespace process
+    {
+        uint32_t id()
+        {
+            return static_cast< uint32_t >( getpid() );
+        }
+
+        // PIDs are not reused quickly, so a PID that is alive is taken to be the holder itself.
+        bool alive( uint32_t a_pid, bool a_thorough )
+        {
+            if( a_pid == id() )
+            {
+                return true;
+            }
+
+            if( kill( static_cast< pid_t >( a_pid ), 0 ) != 0 && errno == ESRCH )
+            {
+                return false;
+            }
+
+            return !a_thorough || !zombie( a_pid );
         }
     }
 
