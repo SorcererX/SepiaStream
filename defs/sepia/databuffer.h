@@ -37,6 +37,9 @@ public:
         uint32_t ready;
         // Non-zero once the writer has removed the buffer: nothing more will be published in it.
         uint32_t removed;
+        // Process ID of the writer that owns the buffer, or 0. A stream has one writer: another one is refused
+        // while this process lives, and takes the buffer over once it has exited.
+        uint32_t owner;
     } header_t;
 
     // "SEP2": the layout with the element locks in the shared memory (SEPI had SysV semaphores).
@@ -46,6 +49,8 @@ public:
     // Opens an existing buffer, retrying until a_timeoutMs has passed (a negative timeout retries forever).
     // isOpen() tells whether it succeeded.
     DataBuffer( std::string a_name, int a_timeoutMs );
+    // Creates the buffer for a writer, or takes over the one an exited writer left. Throws std::runtime_error if
+    // a writer that is still running has it.
     DataBuffer( std::string a_name, unsigned int count, std::size_t elem_size );
     ~DataBuffer();
     DataBuffer( const DataBuffer& ) = delete;
@@ -64,8 +69,8 @@ public:
     // Marks the element as complete and the latest one, then releases it to readers.
     void publish( elem_t& element );
     void releaseReadAccess( elem_t& element );
-    // Removes the buffer's name from the system and marks it removed. Readers that have it mapped keep their
-    // mapping; their waits then time out.
+    // For the writer that owns the buffer: removes its name from the system and marks it removed. Readers that have
+    // it mapped keep their mapping; their waits then time out. Does nothing for other DataBuffers.
     void remove();
 
     unsigned int getElementSize();
@@ -76,6 +81,8 @@ protected:
     // Bytes of the buffer: the header, the element locks, then the elements (each its info_t and data).
     static std::size_t layoutSize( unsigned int a_count, std::size_t a_elemSize );
     static std::size_t locksOffset();
+    // Unmaps and closes what the constructor opened, then throws: a running writer (a_owner) has the buffer.
+    [[noreturn]] void refuse( uint32_t a_owner );
 
 private:
     char* m_memoryPool;
@@ -85,6 +92,8 @@ private:
     sepia::ElementLock* m_locks;
     int m_fd;
     bool m_created;
+    // Made by the writer's constructor: it owns the buffer, and gives it up when destroyed.
+    bool m_writer = false;
 };
 
 

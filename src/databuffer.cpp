@@ -29,6 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstring>
 #include <iostream>
 #include <new>
+#include <stdexcept>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -53,29 +54,77 @@ DataBuffer::DataBuffer( std::string a_name,
                         std::size_t elem_size ) : m_memoryPool( NULL )
                                            , m_name( a_name )
                                            , m_locks( NULL )
+                                           , m_writer( true )
 {
     const std::size_t bytes = layoutSize( count, elem_size );
+    const uint32_t me = process::id();
     m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
-
-    sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
 
     if( !m_created )
     {
-        // A buffer of this name exists already, e.g. left by an earlier run. Reuse it only if it has the same
-        // shape and layout: frames would be written past the end of a smaller one. Otherwise replace it.
-        struct stat desc;
-        fstat( m_fd, &desc );
-        const header_t* existing = static_cast<const header_t*>( static_cast<void*>( m_memoryPool ) );
-        if( static_cast<std::size_t>( desc.st_size ) != bytes || existing->elements != count || existing->elem_size != elem_size
-            || std::atomic_ref<uint32_t>( const_cast<uint32_t&>( existing->ready ) ).load( std::memory_order_acquire ) != sm_readyMagic )
+        // A buffer of this name exists already: left by an earlier run, being created by another writer that just
+        // started, or in use by a running writer. Wait (up to 2 s) until its creator has set it up.
+        header_t* existing = NULL;
+        struct stat desc{};
+        for( int waited = 0; waited <= 2000; waited += 100 )
         {
+            if( fstat( m_fd, &desc ) == 0 && static_cast<std::size_t>( desc.st_size ) >= sizeof( header_t ) )
+            {
+                sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
+                existing = static_cast<header_t*>( static_cast<void*>( m_memoryPool ) );
+                if( std::atomic_ref<uint32_t>( existing->ready ).load( std::memory_order_acquire ) == sm_readyMagic )
+                {
+                    break;
+                }
+
+                sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+                m_memoryPool = NULL;
+                existing = NULL;
+            }
+
+            usleep( 100000 );
+        }
+
+        // Claimed in one step, so of two writers starting at once only one gets it.
+        uint32_t owner = existing ? std::atomic_ref<uint32_t>( existing->owner ).load() : 0;
+        if( existing && owner != 0 && process::alive( owner ) )
+        {
+            refuse( owner );
+        }
+
+        if( existing && static_cast<std::size_t>( desc.st_size ) == bytes && existing->elements == count && existing->elem_size == elem_size )
+        {
+            // The same shape: take it over, so readers that have it open go on reading.
+            if( !std::atomic_ref<uint32_t>( existing->owner ).compare_exchange_strong( owner, me ) )
+            {
+                refuse( owner );
+            }
+        }
+        else
+        {
+            // Another shape or layout (frames would be written past the end of a smaller one), or never set up:
+            // replace it.
             std::cout << "SHM: existing buffer has another size or layout, recreating it" << std::endl;
-            sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+            if( m_memoryPool )
+            {
+                sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+                m_memoryPool = NULL;
+            }
             ::close( m_fd );
             sepia::SharedMemory::close( m_name );
             m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
-            sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
+            if( !m_created )
+            {
+                ::close( m_fd );
+                m_fd = -1;
+                throw std::runtime_error( "SepiaStream: another writer created stream " + m_name + " meanwhile" );
+            }
         }
+    }
+
+    if( m_created )
+    {
+        sepia::SharedMemory::mapWrite( m_fd, &m_memoryPool );
     }
 
     if( m_created )
@@ -87,6 +136,7 @@ DataBuffer::DataBuffer( std::string a_name,
         // storing properties
         m_header->current_index = 0;
         m_header->removed = 0;
+        m_header->owner = me;
         m_header->published_count = 0;
         m_header->elements = count;
         m_header->elem_size = elem_size;
@@ -167,8 +217,27 @@ DataBuffer::DataBuffer( std::string a_name, int a_timeoutMs ) : m_memoryPool( NU
     }
 }
 
+void DataBuffer::refuse( uint32_t a_owner )
+{
+    if( m_memoryPool )
+    {
+        sepia::SharedMemory::unmap( m_fd, m_memoryPool );
+        m_memoryPool = NULL;
+    }
+    ::close( m_fd );
+    m_fd = -1;
+    throw std::runtime_error( "SepiaStream: stream " + m_name + " already has a writer (process " + std::to_string( a_owner ) + ")" );
+}
+
 DataBuffer::~DataBuffer()
 {
+    if( m_writer && m_header )
+    {
+        // Given up, so the next writer takes the buffer over without waiting for this process to exit.
+        uint32_t me = process::id();
+        std::atomic_ref<uint32_t>( m_header->owner ).compare_exchange_strong( me, 0 );
+    }
+
     if( m_memoryPool )
     {
         sepia::SharedMemory::unmap( m_fd, m_memoryPool );
@@ -402,14 +471,16 @@ void DataBuffer::releaseReadAccess( elem_t& element )
 
 void DataBuffer::remove()
 {
-    if( m_header )
+    if( !m_writer || !m_header || std::atomic_ref<uint32_t>( m_header->owner ).load() != process::id() )
     {
-        // Readers still mapping it then stop waiting for frames that will not come.
-        std::atomic_ref<uint32_t>( m_header->removed ).store( 1 );
-        for( unsigned int i = 0; i < m_header->elements; i++ )
-        {
-            m_locks[ i ].wakeAll();
-        }
+        return;
+    }
+
+    // Readers still mapping it then stop waiting for frames that will not come.
+    std::atomic_ref<uint32_t>( m_header->removed ).store( 1 );
+    for( unsigned int i = 0; i < m_header->elements; i++ )
+    {
+        m_locks[ i ].wakeAll();
     }
 
     sepia::SharedMemory::close( m_name );
