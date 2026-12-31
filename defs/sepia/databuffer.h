@@ -15,7 +15,7 @@ typedef struct {
     uint64_t sequence;
 } info_t;
 
-class Semaphore;
+class ElementLock;
 typedef struct {
     info_t* info;
     char* data;
@@ -26,7 +26,6 @@ class DataBuffer
 public:
 
     typedef struct {
-        key_t sem_key;
         unsigned int current_index;
         unsigned int elements;
         // Index + 1 of the element published last; 0 until the first publish.
@@ -34,11 +33,14 @@ public:
         std::size_t elem_size;
         // Frames published so far: the sequence of the newest frame.
         uint64_t published_count;
-        // sm_readyMagic once the creator has set up the header and the semaphores; readers wait for it.
+        // sm_readyMagic once the creator has set up the header and the element locks; readers wait for it.
         uint32_t ready;
+        // Non-zero once the writer has removed the buffer: nothing more will be published in it.
+        uint32_t removed;
     } header_t;
 
-    static constexpr uint32_t sm_readyMagic = 0x53455049; // "SEPI"
+    // "SEP2": the layout with the element locks in the shared memory (SEPI had SysV semaphores).
+    static constexpr uint32_t sm_readyMagic = 0x53455032;
 
     DataBuffer( std::string a_name );
     // Opens an existing buffer, retrying until a_timeoutMs has passed (a negative timeout retries forever).
@@ -62,8 +64,8 @@ public:
     // Marks the element as complete and the latest one, then releases it to readers.
     void publish( elem_t& element );
     void releaseReadAccess( elem_t& element );
-    // Removes the buffer's name and semaphores from the system. Readers that have it mapped keep their mapping;
-    // their waits then time out.
+    // Removes the buffer's name from the system and marks it removed. Readers that have it mapped keep their
+    // mapping; their waits then time out.
     void remove();
 
     unsigned int getElementSize();
@@ -71,12 +73,16 @@ public:
 
 protected:
     void get( unsigned int index, elem_t& elem );
+    // Bytes of the buffer: the header, the element locks, then the elements (each its info_t and data).
+    static std::size_t layoutSize( unsigned int a_count, std::size_t a_elemSize );
+    static std::size_t locksOffset();
 
 private:
     char* m_memoryPool;
     std::string m_name;
     DataBuffer::header_t* m_header;
-    sepia::Semaphore* m_semaphore;
+    // In the shared memory, after the header: one per element.
+    sepia::ElementLock* m_locks;
     int m_fd;
     bool m_created;
 };

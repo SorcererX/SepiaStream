@@ -19,9 +19,7 @@ set( SEPIA_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/writer.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/stream.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/databuffer.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/semaphore_interface.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/semaphore.h )
+    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h )
 set( UTIL_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/threadobject.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/helper.h
