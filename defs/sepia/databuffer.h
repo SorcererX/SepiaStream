@@ -58,6 +58,8 @@ public:
     DataBuffer& operator=( const DataBuffer& ) = delete;
 
     bool isOpen() const;
+    // The writer has removed the buffer (see header_t::removed).
+    bool isRemoved() const;
     void getReadAccess( elem_t& element );
     // Waits up to a_timeoutMs (negative: forever) for the element the writer fills now. False on timeout.
     bool getReadAccess( elem_t& element, int a_timeoutMs );

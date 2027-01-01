@@ -30,7 +30,8 @@ set( SEPIA_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/writer.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/stream.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/databuffer.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h )
+    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h
+    ${CMAKE_SOURCE_DIR}/defs/sepia/pixelformat.h )
 set( UTIL_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/threadobject.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/helper.h
