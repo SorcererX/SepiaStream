@@ -42,8 +42,9 @@ public:
         uint32_t owner;
     } header_t;
 
-    // "SEP2": the layout with the element locks in the shared memory (SEPI had SysV semaphores).
-    static constexpr uint32_t sm_readyMagic = 0x53455032;
+    // "SEP3": the element locks in the shared memory, with a waiter count and a key (SEP2 had neither, SEPI had SysV
+    // semaphores).
+    static constexpr uint32_t sm_readyMagic = 0x53455033;
 
     DataBuffer( std::string a_name );
     // Opens an existing buffer, retrying until a_timeoutMs has passed (a negative timeout retries forever).
@@ -90,7 +91,8 @@ private:
     DataBuffer::header_t* m_header;
     // In the shared memory, after the header: one per element.
     sepia::ElementLock* m_locks;
-    int m_fd;
+    // The shared memory object (sepia::SharedMemory::Handle: a file descriptor, or a HANDLE on Windows).
+    std::intptr_t m_fd;
     bool m_created;
     // Made by the writer's constructor: it owns the buffer, and gives it up when destroyed.
     bool m_writer = false;

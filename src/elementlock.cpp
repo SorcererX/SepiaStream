@@ -24,15 +24,25 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include "elementlock.h"
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
 #include <iostream>
 #include <thread>
-#include <signal.h>
-#include <unistd.h>
-#if defined( __linux__ )
+#if defined( _WIN32 )
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <mutex>
+#include <random>
+#include <unordered_map>
+#elif defined( __linux__ )
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #elif defined( __FreeBSD__ )
@@ -49,7 +59,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #else
-#error "SepiaStream: element locks need a way to wait on shared memory on this system (Linux, FreeBSD, macOS)"
+#error "SepiaStream: element locks need a way to wait on shared memory on this system (Linux, FreeBSD, macOS, Windows)"
+#endif
+#if !defined( _WIN32 )
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 namespace sepia
@@ -64,48 +78,79 @@ namespace sepia
             return std::atomic_ref< uint32_t >( a_value );
         }
 
-        // The platform part: waiting on and waking a word in shared memory, between processes. waitWord returns when
-        // the word is no longer a_expected, after a wakeWord, after a_timeoutMs, or spuriously; callers check again.
-#if defined( __linux__ )
-        // A shared futex (no FUTEX_PRIVATE_FLAG): the word is in memory mapped by several processes.
-        void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
+#if defined( _WIN32 )
+        // A new key for a wait word: random, and mixed with the process, the time and a counter, in case the random
+        // device is a poor one. Never 0, which marks a word without a key.
+        uint64_t newKey()
         {
-            timespec timeout{ a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
-            syscall( SYS_futex, &a_word, FUTEX_WAIT, a_expected, &timeout, nullptr, 0 );
+            static std::atomic< uint64_t > counter{ 0 };
+            std::random_device device;
+            uint64_t key = ( static_cast< uint64_t >( device() ) << 32 ) ^ device();
+            key ^= static_cast< uint64_t >( std::chrono::steady_clock::now().time_since_epoch().count() );
+            key ^= static_cast< uint64_t >( process::id() ) << 40;
+            key += counter.fetch_add( 1 ) * 0x9e3779b97f4a7c15ULL;
+            // splitmix64's finaliser, so keys made close together differ in every bit.
+            key = ( key ^ ( key >> 30 ) ) * 0xbf58476d1ce4e5b9ULL;
+            key = ( key ^ ( key >> 27 ) ) * 0x94d049bb133111ebULL;
+            key ^= key >> 31;
+            return key != 0 ? key : 1;
         }
 
-        void wakeWord( uint32_t& a_word )
+        // WaitOnAddress works only within one process, so waiters sleep on a named semaphore per wait word instead. A
+        // change adds a count per waiter. Counts nobody takes (from waiters that timed out meanwhile, several changes
+        // during one wait, or a waiter that crashed and left m_waiters too high) each cause one spurious wakeup later;
+        // the maximum count keeps them from piling up, so a waiter never spins through more than that many. The
+        // handles are per process, kept here by the word's key and counted by attach/detach.
+        constexpr LONG sm_semaphoreMax = 1024;
+
+        struct Semaphore
         {
-            syscall( SYS_futex, &a_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0 );
-        }
-#elif defined( __FreeBSD__ )
-        // umtx without the _PRIVATE variants, which work across processes. The timeout is relative (no flags).
-        void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
+            HANDLE handle = NULL;
+            int users = 0;
+            // A failure to open it was reported (once: the waits keep trying).
+            bool reported = false;
+        };
+
+        std::mutex& semaphoresMutex()
         {
-            _umtx_time timeout{};
-            timeout._timeout = { a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
-            timeout._clockid = CLOCK_MONOTONIC;
-            _umtx_op( &a_word, UMTX_OP_WAIT_UINT, a_expected, reinterpret_cast< void* >( sizeof( timeout ) ), &timeout );
+            static std::mutex mutex;
+            return mutex;
         }
 
-        void wakeWord( uint32_t& a_word )
+        std::unordered_map< uint64_t, Semaphore >& semaphores()
         {
-            _umtx_op( &a_word, UMTX_OP_WAKE, INT_MAX, nullptr, nullptr );
-        }
-#elif defined( __APPLE__ )
-        // os_sync_wait_on_address with the SHARED flags, which work across processes (macOS 14.4 and newer).
-        void waitWord( uint32_t& a_word, uint32_t a_expected, int a_timeoutMs )
-        {
-            os_sync_wait_on_address_with_timeout( &a_word, a_expected, sizeof( uint32_t ), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
-                                                  OS_CLOCK_MACH_ABSOLUTE_TIME, static_cast< uint64_t >( a_timeoutMs ) * 1000000 );
+            static std::unordered_map< uint64_t, Semaphore > map;
+            return map;
         }
 
-        void wakeWord( uint32_t& a_word )
+        // Opens the entry's semaphore if it is not open yet. With semaphoresMutex() held.
+        void openSemaphore( Semaphore& a_entry, uint64_t a_key )
         {
-            os_sync_wake_by_address_all( &a_word, sizeof( uint32_t ), OS_SYNC_WAKE_BY_ADDRESS_SHARED );
-        }
-#endif
+            if( a_entry.handle != NULL )
+            {
+                return;
+            }
 
+            char name[ 64 ];
+            std::snprintf( name, sizeof( name ), "Local\\sepia.lock.%016llx", static_cast< unsigned long long >( a_key ) );
+            a_entry.handle = CreateSemaphoreA( NULL, 0, sm_semaphoreMax, name );
+            if( a_entry.handle == NULL && !a_entry.reported )
+            {
+                a_entry.reported = true;
+                std::cerr << "SHM: could not open semaphore " << name << ", error " << GetLastError()
+                          << "; waiting on the lock by polling" << std::endl;
+            }
+        }
+
+        // The handle for a word; opened here if the process did not attach (it is then kept until exit).
+        HANDLE semaphore( uint64_t a_key )
+        {
+            std::lock_guard< std::mutex > lock( semaphoresMutex() );
+            Semaphore& entry = semaphores()[ a_key ];
+            openSemaphore( entry, a_key );
+            return entry.handle;
+        }
+#else
         // True if the process has exited but is not yet reaped by its parent (kill() still finds it). False when
         // the system does not say, so a holder is only freed when it is known to be gone.
         bool zombie( uint32_t a_pid )
@@ -149,16 +194,23 @@ namespace sepia
 #endif
 #endif
         }
+#endif
     }
 
     namespace process
     {
         uint32_t id()
         {
+#if defined( _WIN32 )
+            return static_cast< uint32_t >( GetCurrentProcessId() );
+#else
             return static_cast< uint32_t >( getpid() );
+#endif
         }
 
-        // PIDs are not reused quickly, so a PID that is alive is taken to be the holder itself.
+        // On Linux, FreeBSD and macOS PIDs are not reused quickly, so a PID that is alive is taken to be the holder
+        // itself. Windows reuses them sooner: a crashed holder whose ID a new process got meanwhile counts as alive,
+        // and its element stays held (and skipped by the writer) until that process exits.
         bool alive( uint32_t a_pid, bool a_thorough )
         {
             if( a_pid == id() )
@@ -166,13 +218,170 @@ namespace sepia
                 return true;
             }
 
+#if defined( _WIN32 )
+            // A process that has exited but whose handle is still open somewhere counts as exited, so a_thorough is
+            // not needed.
+            (void)a_thorough;
+            HANDLE handle = OpenProcess( SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, a_pid );
+            if( handle == NULL )
+            {
+                // No such process; another error (e.g. access denied) means it exists.
+                return GetLastError() != ERROR_INVALID_PARAMETER;
+            }
+
+            const bool running = WaitForSingleObject( handle, 0 ) == WAIT_TIMEOUT;
+            CloseHandle( handle );
+            return running;
+#else
             if( kill( static_cast< pid_t >( a_pid ), 0 ) != 0 && errno == ESRCH )
             {
                 return false;
             }
 
             return !a_thorough || !zombie( a_pid );
+#endif
         }
+    }
+
+    namespace
+    {
+        // A view of the word waiters sleep on, with the lock's count of waiters and its key: the part that differs
+        // between the systems (a futex on Linux, umtx on FreeBSD, os_sync_wait_on_address on macOS, a named semaphore
+        // on Windows). The fields stay in the lock, in the shared memory; this only works on them.
+        class WaitWord
+        {
+        public:
+            WaitWord( uint32_t& a_value, uint32_t& a_waiters, uint64_t& a_key ) : m_value( a_value ), m_waiters( a_waiters ), m_key( a_key )
+            {
+            }
+
+            // Opens (attach) and closes (detach) the named semaphore on Windows; the first attach after the creator
+            // zeroed the lock chooses its name. Nothing elsewhere.
+            void attach()
+            {
+#if defined( _WIN32 )
+                // Readers attach only once the buffer is ready, so they always find the key set.
+                uint64_t none = 0;
+                std::atomic_ref< uint64_t >( m_key ).compare_exchange_strong( none, newKey() );
+
+                std::lock_guard< std::mutex > lock( semaphoresMutex() );
+                Semaphore& entry = semaphores()[ m_key ];
+                openSemaphore( entry, m_key );
+                entry.users++;
+#endif
+            }
+
+            void detach()
+            {
+#if defined( _WIN32 )
+                std::lock_guard< std::mutex > lock( semaphoresMutex() );
+                auto entry = semaphores().find( m_key );
+                if( entry != semaphores().end() && --entry->second.users <= 0 )
+                {
+                    if( entry->second.handle != NULL )
+                    {
+                        CloseHandle( entry->second.handle );
+                    }
+
+                    semaphores().erase( entry );
+                }
+#endif
+            }
+
+            // The current value: read it before checking the state, then wait() with it.
+            uint32_t value()
+            {
+                return at( m_value ).load();
+            }
+
+            // Changes the value and wakes the threads waiting.
+            void changed()
+            {
+                // The value is changed before the waiters are counted, and wait() counts itself before the value is
+                // checked: either the waiter sees the change, or this sees the waiter.
+                at( m_value ).fetch_add( 1 );
+                if( at( m_waiters ).load() != 0 )
+                {
+                    systemWake();
+                }
+            }
+
+            // Waits until the value is no longer a_seen, a changed() or a_timeoutMs passes, or spuriously; callers
+            // check again.
+            void wait( uint32_t a_seen, int a_timeoutMs )
+            {
+                at( m_waiters ).fetch_add( 1 );
+                systemWait( a_seen, a_timeoutMs );
+                at( m_waiters ).fetch_sub( 1 );
+            }
+
+        private:
+            // The system's wait, which checks the value against a_seen (here on Windows).
+            void systemWait( uint32_t a_seen, int a_timeoutMs )
+            {
+#if defined( _WIN32 )
+                if( value() == a_seen )
+                {
+                    // Without a semaphore (it could not be opened; the next wait tries again), poll: sleeping out the
+                    // slice instead of returning at once, which would make the callers spin.
+                    const HANDLE handle = semaphore( m_key );
+                    if( handle == NULL || WaitForSingleObject( handle, static_cast< DWORD >( a_timeoutMs ) ) == WAIT_FAILED )
+                    {
+                        Sleep( static_cast< DWORD >( a_timeoutMs ) );
+                    }
+                }
+#elif defined( __linux__ )
+                // A shared futex (no FUTEX_PRIVATE_FLAG): the word is in memory mapped by several processes.
+                timespec timeout{ a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
+                syscall( SYS_futex, &m_value, FUTEX_WAIT, a_seen, &timeout, nullptr, 0 );
+#elif defined( __FreeBSD__ )
+                // umtx without the _PRIVATE variants, which work across processes. The timeout is relative (no flags).
+                _umtx_time timeout{};
+                timeout._timeout = { a_timeoutMs / 1000, ( a_timeoutMs % 1000 ) * 1000000L };
+                timeout._clockid = CLOCK_MONOTONIC;
+                _umtx_op( &m_value, UMTX_OP_WAIT_UINT, a_seen, reinterpret_cast< void* >( sizeof( timeout ) ), &timeout );
+#elif defined( __APPLE__ )
+                // os_sync_wait_on_address with the SHARED flags, which work across processes (macOS 14.4 and newer).
+                os_sync_wait_on_address_with_timeout( &m_value, a_seen, sizeof( uint32_t ), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+                                                      OS_CLOCK_MACH_ABSOLUTE_TIME, static_cast< uint64_t >( a_timeoutMs ) * 1000000 );
+#endif
+            }
+
+            void systemWake()
+            {
+#if defined( _WIN32 )
+                // A count per waiter, so each one wakes. It fails (and adds nothing) when that would pass the maximum:
+                // then the count is already high enough to wake them all, unless there are about half as many waiters
+                // as the maximum or more; any left over wake at the end of their slice.
+                const uint32_t waiters = at( m_waiters ).load();
+                const HANDLE handle = semaphore( m_key );
+                if( waiters != 0 && handle != NULL )
+                {
+                    ReleaseSemaphore( handle, static_cast< LONG >( std::min< uint32_t >( waiters, sm_semaphoreMax ) ), NULL );
+                }
+#elif defined( __linux__ )
+                syscall( SYS_futex, &m_value, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0 );
+#elif defined( __FreeBSD__ )
+                _umtx_op( &m_value, UMTX_OP_WAKE, INT_MAX, nullptr, nullptr );
+#elif defined( __APPLE__ )
+                os_sync_wake_by_address_all( &m_value, sizeof( uint32_t ), OS_SYNC_WAKE_BY_ADDRESS_SHARED );
+#endif
+            }
+
+            uint32_t& m_value;
+            uint32_t& m_waiters;
+            uint64_t& m_key;
+        };
+    }
+
+    void ElementLock::attach()
+    {
+        WaitWord( m_seq, m_waiters, m_waitKey ).attach();
+    }
+
+    void ElementLock::detach()
+    {
+        WaitWord( m_seq, m_waiters, m_waitKey ).detach();
     }
 
     bool ElementLock::addReader()
@@ -216,13 +425,7 @@ namespace sepia
         return false;
     }
 
-    void ElementLock::released()
-    {
-        at( m_seq ).fetch_add( 1 );
-        wakeWord( m_seq );
-    }
-
-    bool ElementLock::sleep( uint32_t a_seq, bool a_forever, Clock::time_point a_deadline )
+    bool ElementLock::sleep( uint32_t a_seen, bool a_forever, Clock::time_point a_deadline )
     {
         int slice = sm_reclaimMs;
         if( !a_forever )
@@ -236,8 +439,9 @@ namespace sepia
             slice = static_cast< int >( std::min< long long >( left, sm_reclaimMs ) );
         }
 
-        waitWord( m_seq, a_seq, slice );
-        if( at( m_seq ).load() == a_seq )
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
+        changes.wait( a_seen, slice );
+        if( changes.value() == a_seen )
         {
             reclaim();
         }
@@ -247,6 +451,7 @@ namespace sepia
 
     bool ElementLock::takeRead( int a_timeoutMs, uint32_t& a_removed )
     {
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
         const bool forever = a_timeoutMs < 0;
         const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds( forever ? 0 : a_timeoutMs );
         while( true )
@@ -266,7 +471,7 @@ namespace sepia
                 return false;
             }
 
-            const uint32_t seq = at( m_seq ).load();
+            const uint32_t seen = changes.value();
             if( at( m_writer ).load() == 0 && addReader() )
             {
                 // Checked again after the hold is visible: a writer that took the flag meanwhile sees the hold and
@@ -277,10 +482,10 @@ namespace sepia
                 }
 
                 removeReader();
-                released();
+                changes.changed();
             }
 
-            if( a_timeoutMs == 0 || !sleep( seq, forever, deadline ) )
+            if( a_timeoutMs == 0 || !sleep( seen, forever, deadline ) )
             {
                 return false;
             }
@@ -289,16 +494,18 @@ namespace sepia
 
     void ElementLock::releaseRead()
     {
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
         if( !removeReader() )
         {
             std::cerr << "SHM: released a read lock this process did not hold" << std::endl;
         }
 
-        released();
+        changes.changed();
     }
 
     bool ElementLock::takeWrite( int a_timeoutMs )
     {
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
         const bool forever = a_timeoutMs < 0;
         const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds( forever ? 0 : a_timeoutMs );
         const uint32_t me = process::id();
@@ -307,7 +514,7 @@ namespace sepia
         bool checked = false;
         while( true )
         {
-            const uint32_t seq = at( m_seq ).load();
+            const uint32_t seen = changes.value();
             uint32_t none = 0;
             if( at( m_writer ).compare_exchange_strong( none, me ) )
             {
@@ -323,7 +530,7 @@ namespace sepia
                 }
             }
 
-            if( a_timeoutMs == 0 || !sleep( seq, forever, deadline ) )
+            if( a_timeoutMs == 0 || !sleep( seen, forever, deadline ) )
             {
                 return false;
             }
@@ -332,7 +539,7 @@ namespace sepia
         // Holding the flag keeps new readers out; wait for the ones there to leave.
         while( true )
         {
-            const uint32_t seq = at( m_seq ).load();
+            const uint32_t seen = changes.value();
             if( !hasReaders() )
             {
                 return true;
@@ -347,10 +554,10 @@ namespace sepia
                 }
             }
 
-            if( a_timeoutMs == 0 || !sleep( seq, forever, deadline ) )
+            if( a_timeoutMs == 0 || !sleep( seen, forever, deadline ) )
             {
                 at( m_writer ).store( 0 );
-                released();
+                changes.changed();
                 return false;
             }
         }
@@ -358,17 +565,20 @@ namespace sepia
 
     void ElementLock::releaseWrite()
     {
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
         at( m_writer ).store( 0 );
-        released();
+        changes.changed();
     }
 
     void ElementLock::wakeAll()
     {
-        released();
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
+        changes.changed();
     }
 
     bool ElementLock::reclaim( bool a_thorough )
     {
+        WaitWord changes( m_seq, m_waiters, m_waitKey );
         bool freed = false;
         uint32_t writer = at( m_writer ).load();
         if( writer != 0 && !process::alive( writer, a_thorough ) && at( m_writer ).compare_exchange_strong( writer, 0 ) )
@@ -389,7 +599,7 @@ namespace sepia
 
         if( freed )
         {
-            released();
+            changes.changed();
         }
 
         return freed;

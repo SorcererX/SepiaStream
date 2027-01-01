@@ -25,22 +25,87 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <sepia/network/tcpsocket.h>
 #include <iostream>
-#include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <netinet/in.h>
-#include <resolv.h>
-#include <sys/socket.h>
-#include <arpa/inet.h>
-#include <unistd.h>
 #include <vector>
+#if defined( _WIN32 )
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace sepia
 {
 namespace network
 {
+namespace
+{
+#if defined( _WIN32 )
+// Winsock is started once, before the first socket, and cleaned up at exit.
+void startup()
+{
+    struct Winsock
+    {
+        Winsock()
+        {
+            WSADATA data;
+            WSAStartup( MAKEWORD( 2, 2 ), &data );
+        }
+        ~Winsock()
+        {
+            WSACleanup();
+        }
+    };
+    static Winsock winsock;
+}
+
+void closeSocket( int a_socket )
+{
+    closesocket( static_cast<SOCKET>( a_socket ) );
+}
+#else
+void startup()
+{
+}
+
+void closeSocket( int a_socket )
+{
+    ::close( a_socket );
+}
+#endif
+}
+
+int TcpSocket::lastError()
+{
+#if defined( _WIN32 )
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+std::string TcpSocket::errorText( int a_error )
+{
+#if defined( _WIN32 )
+    char text[ 256 ] = "";
+    FormatMessageA( FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, static_cast<DWORD>( a_error ), 0, text, sizeof( text ), NULL );
+    return std::string( text ) + " (" + std::to_string( a_error ) + ")";
+#else
+    return strerror( a_error );
+#endif
+}
 
 TcpSocket::TcpSocket( int a_socket ) : m_sock( a_socket )
 {
@@ -58,11 +123,12 @@ TcpSocket::~TcpSocket()
 
 void TcpSocket::init()
 {
-    m_sock = ::socket( AF_INET, SOCK_STREAM, 0 );
+    startup();
+    m_sock = static_cast<int>( ::socket( AF_INET, SOCK_STREAM, 0 ) );
 
     if( m_sock == -1)
     {
-        std::cerr << "error initializing socket " << errno << std::endl;
+        std::cerr << "error initializing socket " << lastError() << std::endl;
         return ;
     }
 
@@ -70,13 +136,13 @@ void TcpSocket::init()
 
     if( setsockopt( m_sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
     {
-        std::cerr << "Error setting SO_REUSEADDR: " << strerror( errno ) << std::endl;
+        std::cerr << "Error setting SO_REUSEADDR: " << errorText( lastError() ) << std::endl;
     }
 
     /*
     if( setsockopt( m_sock, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
     {
-        std::cerr << "Error setting SO_KEEPALIVE: " << strerror( errno ) << std::endl;
+        std::cerr << "Error setting SO_KEEPALIVE: " << errorText( lastError() ) << std::endl;
     }
     */
 
@@ -85,18 +151,18 @@ void TcpSocket::init()
 
     if( setsockopt( m_sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
     {
-        std::cerr << "Error setting SO_RCVBUF: " << strerror( errno ) << std::endl;
+        std::cerr << "Error setting SO_RCVBUF: " << errorText( lastError() ) << std::endl;
     }
 
     if( setsockopt( m_sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
     {
-        std::cerr << "Error setting SO_SNDBUF: " << strerror( errno ) << std::endl;
+        std::cerr << "Error setting SO_SNDBUF: " << errorText( lastError() ) << std::endl;
     }
 
 /*
     if( setsockopt( m_sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
     {
-        std::cerr << "Error setting TCP_NODELAY: " << strerror( errno ) << std::endl;
+        std::cerr << "Error setting TCP_NODELAY: " << errorText( lastError() ) << std::endl;
     }
 */
 }
@@ -126,7 +192,7 @@ void TcpSocket::connect( const std::string& a_host, int a_port )
 
     if( ::connect( m_sock, (struct sockaddr*)&my_addr, sizeof(my_addr) ) < 0 )
     {
-        std::cerr << "Error connecting socket " << strerror( errno ) << std::endl;
+        std::cerr << "Error connecting socket " << errorText( lastError() ) << std::endl;
         return ;
     }
 }
@@ -142,7 +208,7 @@ void TcpSocket::bind( int a_port )
 
     if( ::bind( m_sock, (sockaddr*)&my_addr, sizeof(my_addr)) == -1 )
     {
-        std::cerr << "Error binding to socket, make sure nothing else is listening on this port" << errno << std::endl;
+        std::cerr << "Error binding to socket, make sure nothing else is listening on this port" << lastError() << std::endl;
         return ;
     }
 }
@@ -151,7 +217,7 @@ void TcpSocket::listen( int a_maxval )
 {
     if( ::listen( m_sock, a_maxval ) == -1 )
     {
-        std::cerr << "Error listening " << errno << std::endl;
+        std::cerr << "Error listening " << lastError() << std::endl;
         return ;
     }
 }
@@ -161,9 +227,9 @@ std::string TcpSocket::accept( int a_socket )
     sockaddr_in addr;
     socklen_t addr_size = sizeof( sockaddr_in );
 
-    if( ( m_sock = ::accept( a_socket, (sockaddr*) &addr, &addr_size ) ) < 0 )
+    if( ( m_sock = static_cast<int>( ::accept( a_socket, (sockaddr*) &addr, &addr_size ) ) ) < 0 )
     {
-        std::cerr << "error accepting " << errno << std::endl;
+        std::cerr << "error accepting " << lastError() << std::endl;
         return std::string( "ERROR" );
     }
     return  std::string( inet_ntoa( addr.sin_addr ) );
@@ -179,10 +245,10 @@ void TcpSocket::sendString( const std::string& a_string )
 
     if( rawSend( a_string.c_str(), str_size ) < 0 )
     {
-        err = errno;
+        err = lastError();
         close();
         std::string error = "Socket::send( string ) - unable to send string : ";
-        error.append( strerror( err ) );
+        error.append( errorText( err ) );
         throw error;
     }
 }
@@ -200,10 +266,10 @@ void TcpSocket::receiveString( std::string& a_string )
 
     if( rawReceive( &array[0], array.size() ) < 0 )
     {
-        err = errno;
+        err = lastError();
         close();
         std::string error = "Socket::receive( string ) - unable to receive string : ";
-        error.append( strerror( err ) );
+        error.append( errorText( err ) );
         throw error;
     }
 
@@ -219,7 +285,7 @@ void TcpSocket::send( const char* a_data, std::size_t a_size )
 {
     if( rawSend( a_data, a_size ) < 0 )
     {
-        throwError( errno );
+        throwError( lastError() );
     }
 }
 
@@ -227,7 +293,7 @@ void TcpSocket::receive( char* a_data, std::size_t a_size )
 {
     if( rawReceive( a_data, a_size ) < 0 )
     {
-        throwError( errno );
+        throwError( lastError() );
     }
 }
 
@@ -237,7 +303,7 @@ int TcpSocket::rawReceive( char* a_data, std::size_t a_size )
 
     do
     {
-        int bytes = ::recv( m_sock, a_data+bytes_received, a_size-bytes_received, 0 );
+        int bytes = ::recv( m_sock, a_data+bytes_received, static_cast<int>( a_size-bytes_received ), 0 );
         if( bytes < 0 )
         {
             std::cout << "Received: -1" << std::endl;
@@ -256,7 +322,7 @@ int TcpSocket::rawSend( const char* a_data, std::size_t a_size )
     int bytes_sent = 0;
     do
     {
-        int bytes = ::send( m_sock, a_data+bytes_sent, a_size-bytes_sent, 0 );
+        int bytes = ::send( m_sock, a_data+bytes_sent, static_cast<int>( a_size-bytes_sent ), 0 );
         if( bytes < 0 )
         {
             std::cout << "Sent: -1" << std::endl;
@@ -273,7 +339,7 @@ void TcpSocket::throwError( int a_error )
 {
     close();
     std::string error = "Socket::receive() - error: ";
-    error.append( strerror( a_error ) );
+    error.append( errorText( a_error ) );
     throw error;
 }
 
@@ -281,7 +347,7 @@ void TcpSocket::close()
 {
     if( m_sock )
     {
-        ::close( m_sock );
+        closeSocket( m_sock );
     }
 }
 

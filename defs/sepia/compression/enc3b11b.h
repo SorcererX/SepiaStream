@@ -1,7 +1,7 @@
 #ifndef _3B11B_H
 #define _3B11B_H
+#include <cstddef>
 #include <vector>
-#include <unistd.h>
 
 namespace sepia
 {
