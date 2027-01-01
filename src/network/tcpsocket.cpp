@@ -85,6 +85,12 @@ void closeSocket( int a_socket )
     ::close( a_socket );
 }
 #endif
+
+#if defined( MSG_NOSIGNAL )
+constexpr int sm_sendFlags = MSG_NOSIGNAL;
+#else
+constexpr int sm_sendFlags = 0;
+#endif
 }
 
 int TcpSocket::lastError()
@@ -146,18 +152,10 @@ void TcpSocket::init()
     }
     */
 
-    value = 262144;
+#if defined( SO_NOSIGPIPE )
+    setsockopt( m_sock, SOL_SOCKET, SO_NOSIGPIPE, &value, sizeof( value ) );
+#endif
 
-
-    if( setsockopt( m_sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
-    {
-        std::cerr << "Error setting SO_RCVBUF: " << errorText( lastError() ) << std::endl;
-    }
-
-    if( setsockopt( m_sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
-    {
-        std::cerr << "Error setting SO_SNDBUF: " << errorText( lastError() ) << std::endl;
-    }
 
 /*
     if( setsockopt( m_sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>( &value ), sizeof( value ) ) != 0 )
@@ -232,6 +230,10 @@ std::string TcpSocket::accept( int a_socket )
         std::cerr << "error accepting " << lastError() << std::endl;
         return std::string( "ERROR" );
     }
+#if defined( SO_NOSIGPIPE )
+    int value = 1;
+    setsockopt( m_sock, SOL_SOCKET, SO_NOSIGPIPE, &value, sizeof( value ) );
+#endif
     return  std::string( inet_ntoa( addr.sin_addr ) );
 }
 
@@ -322,7 +324,7 @@ int TcpSocket::rawSend( const char* a_data, std::size_t a_size )
     int bytes_sent = 0;
     do
     {
-        int bytes = ::send( m_sock, a_data+bytes_sent, static_cast<int>( a_size-bytes_sent ), 0 );
+        int bytes = ::send( m_sock, a_data+bytes_sent, static_cast<int>( a_size-bytes_sent ), sm_sendFlags );
         if( bytes < 0 )
         {
             std::cout << "Sent: -1" << std::endl;
