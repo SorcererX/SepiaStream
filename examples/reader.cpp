@@ -1,5 +1,4 @@
 #include <iostream>
-#include <unistd.h>
 #include <vector>
 #include <cstring>
 #include <sepia/reader.h>

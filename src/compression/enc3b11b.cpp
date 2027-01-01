@@ -83,7 +83,7 @@ namespace sepia
 namespace compression
 {
 
-Enc3b11b::Enc3b11b() : m_stepSize( sizeof( u_int64_t ) * 8 / 3 )
+Enc3b11b::Enc3b11b() : m_stepSize( sizeof( uint64_t ) * 8 / 3 )
 {
 }
 
@@ -94,11 +94,11 @@ Enc3b11b::~Enc3b11b()
 
 void Enc3b11b::decode( unsigned char* a_destination, unsigned char* a_source, std::size_t a_size )
 {
-    const std::size_t pixel_offset = ( a_size * sizeof( u_int64_t ) / m_stepSize + sizeof( u_int64_t )  ) ;
+    const std::size_t pixel_offset = ( a_size * sizeof( uint64_t ) / m_stepSize + sizeof( uint64_t )  ) ;
     std::size_t read_bytes = 0;
-    for( int i = 0; i < a_size; i+= sizeof( u_int64_t ) ) // decode entire 64-bit integers.
+    for( int i = 0; i < a_size; i+= sizeof( uint64_t ) ) // decode entire 64-bit integers.
     {
-        u_int64_t* temp = reinterpret_cast< u_int64_t* >( a_source+i );
+        uint64_t* temp = reinterpret_cast< uint64_t* >( a_source+i );
         char diff[ m_stepSize ];
 //        std::cout << "chunk_dst: " << std::bitset<64>( *temp ) << " " << i << std::endl;
         //std::cout << std::dec << std::endl;
@@ -139,7 +139,7 @@ void Enc3b11b::decode( unsigned char* a_destination, unsigned char* a_source, st
                 break;
             }
             //std::cout << "index: " << i*step_size+j << std::endl;
-            std::size_t dest_index = i / sizeof( u_int64_t );
+            std::size_t dest_index = i / sizeof( uint64_t );
 
             unsigned char orig_value = *(a_destination+dest_index*m_stepSize+j);
 
@@ -150,7 +150,7 @@ void Enc3b11b::decode( unsigned char* a_destination, unsigned char* a_source, st
 
 void Enc3b11b::encode( unsigned char* a_destination, unsigned char* a_source, std::size_t a_size )
 {
-    const std::size_t pixel_offset = ( a_size * sizeof( u_int64_t ) / m_stepSize + sizeof( u_int64_t )  ) ;
+    const std::size_t pixel_offset = ( a_size * sizeof( uint64_t ) / m_stepSize + sizeof( uint64_t )  ) ;
     auto begin = std::chrono::steady_clock::now();
     if( m_lastInput.size() == 0 )
     {
@@ -188,7 +188,7 @@ void Enc3b11b::encode( unsigned char* a_destination, unsigned char* a_source, st
     // set bit matrix
     for( std::size_t i = 0; i < a_size; i+= m_stepSize )
     {
-        u_int64_t* curr = reinterpret_cast< u_int64_t* >( a_destination+(i*sizeof( u_int64_t) /m_stepSize ) );
+        uint64_t* curr = reinterpret_cast< uint64_t* >( a_destination+(i*sizeof( uint64_t) /m_stepSize ) );
         set_bits( curr, reinterpret_cast< char* >( m_diff.data()+i ), std::min( m_stepSize, a_size - i ) );
     }
     print_time( begin );
@@ -205,7 +205,7 @@ void Enc3b11b::encode( unsigned char* a_destination, unsigned char* a_source, st
     }
     print_time( begin );
 
-    std::size_t frame_size = written_pixels + a_size * sizeof( u_int64_t ) / m_stepSize + sizeof( u_int64_t );
+    std::size_t frame_size = written_pixels + a_size * sizeof( uint64_t ) / m_stepSize + sizeof( uint64_t );
 
     std::cout << "3-bit pixels : " << a_size - written_pixels
               << " ( " << ( a_size - written_pixels ) * 100.0 / a_size << "% )"

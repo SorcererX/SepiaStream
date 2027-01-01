@@ -32,6 +32,9 @@ public:
 
     void throwError( int a_error );
     void close();
+    // The error of the last failed socket call: errno, or WSAGetLastError() on Windows.
+    static int lastError();
+    static std::string errorText( int a_error );
 
 protected:
     void init();
@@ -39,6 +42,7 @@ protected:
     int rawReceive( char* a_data, std::size_t a_size );
 
 private:
+    // A socket descriptor; on Windows a SOCKET, whose handle values fit in an int.
     int m_sock;
 
 };
@@ -47,7 +51,7 @@ template< class T > void TcpSocket::receive( T& a_data )
 {
     if( ( rawReceive( reinterpret_cast<char*>( &a_data ), sizeof( T ) ) ) < 0 )
     {
-        throwError( errno );
+        throwError( lastError() );
     }
 }
 
@@ -55,7 +59,7 @@ template< class T > void TcpSocket::send( T& a_data )
 {
     if( ( rawSend( reinterpret_cast<char*>( &a_data ), sizeof( T ) ) ) < 0 )
     {
-        throwError( errno );
+        throwError( lastError() );
     }
 }
 

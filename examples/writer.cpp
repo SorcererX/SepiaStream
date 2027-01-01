@@ -1,7 +1,8 @@
 #include <iostream>
-#include <unistd.h>
 #include <vector>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <sepia/writer.h>
 
 int main( int argc, char** argv )
@@ -16,7 +17,7 @@ int main( int argc, char** argv )
     sepia::Writer writer( "/image", 2, 1280, 1024, 8 );
     while( true )
     {
-        usleep( 10000 ); // wait 10 ms
+        std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
         std::cout << "." << std::flush;
         writer.copyWrite( 0, image.data() );
         writer.copyWrite( 1, image.data() );
