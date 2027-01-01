@@ -1,6 +1,7 @@
 # Cross-compiling for 64-bit Windows with MinGW-w64, as SepiaComm's Conan profile does (GCC 16 or newer, win32 thread
 # model). The compiler is x86_64-w64-mingw32-gcc in PATH, or in $MINGW_ROOT/bin when MINGW_ROOT is set:
 #   cmake -S . -B build-windows -DCMAKE_TOOLCHAIN_FILE=toolchains/mingw-w64-x86_64.cmake
+# zlib must be in the toolchain's own folder then (e.g. Ubuntu's libz-mingw-w64-dev); otherwise use conanfile.txt.
 set( CMAKE_SYSTEM_NAME Windows )
 set( CMAKE_SYSTEM_PROCESSOR x86_64 )
 if( DEFINED ENV{MINGW_ROOT} AND NOT "$ENV{MINGW_ROOT}" STREQUAL "" )

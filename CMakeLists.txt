@@ -71,6 +71,10 @@ include_directories(defs)
 
 add_library( ${PROJECT_NAME} ${SOURCE_FILES} ${HEADER_FILES} )
 
+# The compression code uses zlib (only its headers here: programs that use it link it).
+find_package( ZLIB REQUIRED )
+target_link_libraries( ${PROJECT_NAME} ZLIB::ZLIB )
+
 # shm_open is in librt on Linux and FreeBSD; macOS has it in libSystem. Windows needs Winsock.
 if( WIN32 )
     target_link_libraries( ${PROJECT_NAME} ws2_32 )
