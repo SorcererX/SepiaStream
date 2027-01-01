@@ -20,6 +20,10 @@ static_assert( !std::is_copy_assignable_v< sepia::Writer > );
 
 namespace
 {
+// With the SEP3 headers these frame sizes keep each info_t aligned.
+constexpr unsigned frameWidth = 12;
+constexpr unsigned resizedWidth = 36;
+
 bool rejected( const std::string& name, unsigned width )
 {
     try
@@ -54,7 +58,7 @@ int main( int argc, char* argv[] )
 {
     if( argc == 2 )
     {
-        return rejected( argv[1], 8 ) && rejected( argv[1], 32 ) ? 0 : 1;
+        return rejected( argv[1], frameWidth ) && rejected( argv[1], resizedWidth ) ? 0 : 1;
     }
 
 #if defined( _WIN32 )
@@ -65,17 +69,17 @@ int main( int argc, char* argv[] )
     std::string name = "/sepia-writer-" + std::to_string( pid );
     try
     {
-        std::optional< sepia::Writer > writer( std::in_place, name, 1, 8, 1, 8 );
+        std::optional< sepia::Writer > writer( std::in_place, name, 1, frameWidth, 1, 8 );
         std::optional< sepia::Reader > reader( std::in_place, name, 1000 );
-        if( !reader->isOpen() || !childRejected( argv[0], name ) || !rejected( name, 8 ) )
+        if( !reader->isOpen() || !childRejected( argv[0], name ) || !rejected( name, frameWidth ) )
         {
             throw std::runtime_error( "Expected one writer and an independent reader" );
         }
 
         // The process and reader stay alive while the writer gives up the stream.
         writer.reset();
-        writer.emplace( name, 1, 8, 1, 8 );
-        char frame[8] = "sample";
+        writer.emplace( name, 1, frameWidth, 1, 8 );
+        char frame[frameWidth] = "sample";
         writer->copyWrite( 0, frame );
         writer->update();
         if( !reader->latest( 1000 ) || std::memcmp( reader->getAddress( 0 ), frame, sizeof( frame ) ) != 0 )
@@ -85,9 +89,9 @@ int main( int argc, char* argv[] )
 
         // On Windows the old mapping keeps its name until the last reader closes it.
         reader.reset();
-        writer.emplace( name, 1, 32, 1, 8 );
+        writer.emplace( name, 1, resizedWidth, 1, 8 );
         writer->setRemoveOnExit( true );
-        if( writer->getSize( 0 ) != 32 || !rejected( name, 8 ) )
+        if( writer->getSize( 0 ) != resizedWidth || !rejected( name, frameWidth ) )
         {
             throw std::runtime_error( "Expected the resized stream to have one writer" );
         }
