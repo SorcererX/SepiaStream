@@ -108,6 +108,18 @@ DataBuffer::DataBuffer( std::string a_name,
             // Another shape or layout (frames would be written past the end of a smaller one), or never set up:
             // replace it.
             std::cout << "SHM: existing buffer has another size or layout, recreating it" << std::endl;
+            if( existing && existingSize >= layoutSize( existing->elements, existing->elem_size ) )
+            {
+                // As remove(): readers that have the old one open stop waiting for frames in it, and can open the new one.
+                std::atomic_ref<uint32_t>( existing->removed ).store( 1 );
+                ElementLock* locks = static_cast<ElementLock*>( static_cast<void*>( m_memoryPool + locksOffset() ) );
+                for( unsigned int i = 0; i < existing->elements; i++ )
+                {
+                    locks[ i ].attach();
+                    locks[ i ].wakeAll();
+                    locks[ i ].detach();
+                }
+            }
             if( m_memoryPool )
             {
                 sepia::SharedMemory::unmap( m_fd, m_memoryPool );
@@ -116,10 +128,18 @@ DataBuffer::DataBuffer( std::string a_name,
             sepia::SharedMemory::closeHandle( m_fd );
             sepia::SharedMemory::close( m_name );
             m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
+#if defined( _WIN32 )
+            // A mapping lives as long as a process has it open: give its readers time to see it removed and let go.
+            for( int waited = 0; !m_created && waited < 2000; waited += 100 )
+            {
+                sepia::SharedMemory::closeHandle( m_fd );
+                std::this_thread::sleep_for( 100ms );
+                m_created = sepia::SharedMemory::init( m_name, bytes, &m_fd );
+            }
+#endif
             if( !m_created )
             {
                 sepia::SharedMemory::closeHandle( m_fd );
-                // On Windows a mapping lives as long as a process has it open, so readers of the old one keep its name.
                 throw std::runtime_error( "SepiaStream: could not recreate stream " + m_name + ": another writer created it meanwhile, or (on Windows) readers still have the old one open" );
             }
         }
@@ -267,6 +287,11 @@ DataBuffer::~DataBuffer()
 bool DataBuffer::isOpen() const
 {
     return m_header != NULL;
+}
+
+bool DataBuffer::isRemoved() const
+{
+    return m_header && std::atomic_ref<uint32_t>( m_header->removed ).load() != 0;
 }
 
 void DataBuffer::get( unsigned int index, elem_t& elem )

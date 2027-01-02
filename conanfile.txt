@@ -1,0 +1,10 @@
+# Dependencies for builds that do not use the system's packages (e.g. Windows), with SepiaComm's profiles:
+#   conan install . -pr:h <SepiaComm>/conan/mingw-w64-x86_64 -pr:b default --build=missing -of <build folder>
+#   cmake -S . -B <build folder> -DCMAKE_TOOLCHAIN_FILE=<build folder>/build/Release/generators/conan_toolchain.cmake
+[requires]
+zlib/1.4
+[generators]
+CMakeDeps
+CMakeToolchain
+[layout]
+cmake_layout

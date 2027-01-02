@@ -17,6 +17,9 @@ public:
     Reader& operator=( const Reader& ) = delete;
 
     bool isOpen() const;
+    // The writer has removed the stream, or replaced it with one of another shape: nothing more comes in it. Open
+    // the stream again for the new one.
+    bool isRemoved() const;
     // Releases the frame held and waits for the next one.
     void update();
     // As update(), but gives up after a_timeoutMs (negative: waits forever). On false no frame is held,

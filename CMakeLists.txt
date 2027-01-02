@@ -31,7 +31,8 @@ set( SEPIA_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/writer.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/stream.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/databuffer.h
-    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h )
+    ${CMAKE_SOURCE_DIR}/defs/sepia/sharedmemory.h
+    ${CMAKE_SOURCE_DIR}/defs/sepia/pixelformat.h )
 set( UTIL_INCLUDES
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/threadobject.h
     ${CMAKE_SOURCE_DIR}/defs/sepia/util/helper.h
@@ -70,12 +71,21 @@ set( SOURCE_FILES ${SEPIA_SOURCES} ${NETWORK_SOURCES} ${UTIL_SOURCES} ${COMPRESS
 include_directories(defs)
 
 add_library( ${PROJECT_NAME} ${SOURCE_FILES} ${HEADER_FILES} )
+# Sepia::Stream, here and for programs that find the installed SepiaStream with find_package( SepiaStream ).
+add_library( Sepia::Stream ALIAS ${PROJECT_NAME} )
+set_target_properties( ${PROJECT_NAME} PROPERTIES EXPORT_NAME Stream )
+target_include_directories( ${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/defs> $<INSTALL_INTERFACE:include> )
+
+# The compression code uses zlib (a public header includes zlib.h).
+find_package( ZLIB REQUIRED )
+find_package( Threads REQUIRED )
+target_link_libraries( ${PROJECT_NAME} PUBLIC ZLIB::ZLIB Threads::Threads )
 
 # shm_open is in librt on Linux and FreeBSD; macOS has it in libSystem. Windows needs Winsock.
 if( WIN32 )
-    target_link_libraries( ${PROJECT_NAME} ws2_32 )
+    target_link_libraries( ${PROJECT_NAME} PUBLIC ws2_32 )
 elseif( NOT APPLE )
-    target_link_libraries( ${PROJECT_NAME} -lrt )
+    target_link_libraries( ${PROJECT_NAME} PUBLIC rt )
 endif()
 
 add_subdirectory(examples)
@@ -84,12 +94,18 @@ add_subdirectory(daemons)
 if(BUILD_TESTING)
     enable_testing()
     add_executable( single_writer tests/single_writer.cpp )
-    target_link_libraries( single_writer SepiaStream )
+    target_link_libraries( single_writer PRIVATE Sepia::Stream )
     add_test( NAME single_writer COMMAND single_writer )
     set_tests_properties( single_writer PROPERTIES TIMEOUT 20 )
 endif()
 
-install( TARGETS ${PROJECT_NAME} DESTINATION lib )
+install( TARGETS ${PROJECT_NAME} EXPORT SepiaStreamTargets ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin )
+# CMake package files: find_package( SepiaStream ) gives Sepia::Stream.
+install( EXPORT SepiaStreamTargets NAMESPACE Sepia:: DESTINATION lib/cmake/SepiaStream )
+include( CMakePackageConfigHelpers )
+configure_package_config_file( cmake/SepiaStreamConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/SepiaStreamConfig.cmake
+    INSTALL_DESTINATION lib/cmake/SepiaStream )
+install( FILES ${CMAKE_CURRENT_BINARY_DIR}/SepiaStreamConfig.cmake DESTINATION lib/cmake/SepiaStream )
 install( FILES ${SEPIA_INCLUDES}   DESTINATION include/sepia )
 install( FILES ${NETWORK_INCLUDES} DESTINATION include/sepia/network )
 install( FILES ${UTIL_INCLUDES} DESTINATION include/sepia/util )

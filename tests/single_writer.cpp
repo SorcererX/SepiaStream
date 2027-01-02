@@ -78,6 +78,10 @@ int main( int argc, char* argv[] )
 
         // The process and reader stay alive while the writer gives up the stream.
         writer.reset();
+        if( reader->isRemoved() )
+        {
+            throw std::runtime_error( "Releasing the writer removed the stream" );
+        }
         writer.emplace( name, 1, frameWidth, 1, 8 );
         char frame[frameWidth] = "sample";
         writer->copyWrite( 0, frame );
@@ -95,7 +99,13 @@ int main( int argc, char* argv[] )
         {
             throw std::runtime_error( "Expected the resized stream to have one writer" );
         }
+        reader.emplace( name, 1000 );
         writer.reset();
+        if( !reader->isRemoved() )
+        {
+            throw std::runtime_error( "Reader did not see the stream removal" );
+        }
+        reader.reset();
         sepia::Reader removed( name, 0 );
         if( removed.isOpen() )
         {

@@ -47,6 +47,11 @@ bool Reader::isOpen() const
     return m_buffer->isOpen();
 }
 
+bool Reader::isRemoved() const
+{
+    return m_buffer->isRemoved();
+}
+
 void Reader::update()
 {
     m_buffer->releaseReadAccess( m_element );
