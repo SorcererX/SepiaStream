@@ -9,8 +9,11 @@ class Writer : public Stream
 {
 public:
     // a_buffers: frames in the ring buffer; a reader holds one while it reads, the writer fills another.
+    // Throws std::runtime_error if another writer owns this stream.
     Writer( const std::string& name, uint32_t images, uint32_t width, uint32_t height, uint32_t bpp, uint32_t a_buffers = 16 );
     ~Writer();
+    Writer( const Writer& ) = delete;
+    Writer& operator=( const Writer& ) = delete;
     bool setSize( std::size_t id, uint32_t width, uint32_t height, uint32_t bpp );
     void copyWrite( std::size_t id, char* address );
     void update();

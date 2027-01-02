@@ -65,13 +65,13 @@ Writer::Writer( const std::string& name, uint32_t images, uint32_t width, uint32
 
 Writer::~Writer()
 {
-    // release acquired semaphores.
     m_buffer->releaseWriteAccess( m_previousElement );
     m_buffer->releaseWriteAccess( m_element );
     if( m_removeOnExit )
     {
         m_buffer->remove();
     }
+    delete m_buffer;
 }
 
 void Writer::setRemoveOnExit( bool a_remove )
